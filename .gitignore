@@ -1,5 +1,46 @@
+# Bazel generated output and local workspace metadata
+/bazel-bin
+/bazel-out
+/bazel-testlogs
+/bazel-vel
+/.bazel/
+/.ijwb/
+
+# Bazel lock files and local overrides that should not be committed
+/MODULE.bazel.lock
+/user.bazelrc
+
+# Rust / Cargo build output
+/target/
+**/*.rs.bk
+
+# C/C++ build artifacts
+*.o
+*.a
+*.so
+*.so.*
+*.d
+
+# Documentation build output
 docs/_build/
+
+# Python tooling
 .tools/
 .venv/
 __pycache__/
 *.py[cod]
+
+# Runtime / test staging and logs
+/tmp/
+*.log
+*.pid
+core
+core.[0-9]*
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
