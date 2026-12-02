@@ -105,14 +105,18 @@ struct ConversionFile {
 impl RawEvidenceSchema {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path).map_err(|e| {
-            CollectorError::configuration(format!("cannot read raw schema '{}': {e}", path.display()))
+            CollectorError::configuration(format!(
+                "cannot read raw schema '{}': {e}",
+                path.display()
+            ))
         })?;
         Self::parse(&text, &path.display().to_string())
     }
 
     pub fn parse(text: &str, origin: &str) -> Result<Self> {
-        let file: SchemaFile = serde_yaml::from_str(text)
-            .map_err(|e| CollectorError::configuration(format!("invalid raw schema '{origin}': {e}")))?;
+        let file: SchemaFile = serde_yaml::from_str(text).map_err(|e| {
+            CollectorError::configuration(format!("invalid raw schema '{origin}': {e}"))
+        })?;
         if file.kind != KIND {
             return Err(CollectorError::configuration(format!(
                 "'{origin}': kind is '{}', expected '{KIND}'",
@@ -207,16 +211,27 @@ spec:
     fn rejects_invalid_additional_fields_policy() {
         let text = valid_schema().replace("reject", "rejcet");
         let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
-        assert_eq!(error.category, crate::types::ErrorCategory::ConfigurationError);
+        assert_eq!(
+            error.category,
+            crate::types::ErrorCategory::ConfigurationError
+        );
         assert!(error.message.contains("unknown variant"));
     }
 
     #[test]
     fn rejects_unknown_yaml_keys() {
-        let text = valid_schema().replace("  additionalFields: reject\n", "  additionalFiled: reject\n");
+        let text = valid_schema().replace(
+            "  additionalFields: reject\n",
+            "  additionalFiled: reject\n",
+        );
         let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
-        assert_eq!(error.category, crate::types::ErrorCategory::ConfigurationError);
-        assert!(error.message.contains("unknown field") || error.message.contains("unknown variant"));
+        assert_eq!(
+            error.category,
+            crate::types::ErrorCategory::ConfigurationError
+        );
+        assert!(
+            error.message.contains("unknown field") || error.message.contains("unknown variant")
+        );
     }
 
     #[test]

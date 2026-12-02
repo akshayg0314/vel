@@ -18,7 +18,10 @@ pub type Result<T> = std::result::Result<T, CollectorError>;
 
 impl CollectorError {
     pub fn new(category: ErrorCategory, message: impl Into<String>) -> Self {
-        Self { category, message: message.into() }
+        Self {
+            category,
+            message: message.into(),
+        }
     }
 
     pub fn configuration(message: impl Into<String>) -> Self {
@@ -36,7 +39,13 @@ impl CollectorError {
 
 impl fmt::Display for CollectorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} ({}): {}", self.category, self.category.code(), self.message)
+        write!(
+            f,
+            "{} ({}): {}",
+            self.category,
+            self.category.code(),
+            self.message
+        )
     }
 }
 

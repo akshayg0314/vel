@@ -132,9 +132,13 @@ impl ErrorCategory {
     /// Default operator hint attached to diagnostics of this category.
     pub fn recovery_hint(self) -> &'static str {
         match self {
-            Self::ConfigurationError => "check the VehicleEvidenceCollector configuration and referenced files",
+            Self::ConfigurationError => {
+                "check the VehicleEvidenceCollector configuration and referenced files"
+            }
             Self::SourceUnavailable => "check that the source service is running and reachable",
-            Self::AuthenticationError => "check the credentials and permissions used to access the source",
+            Self::AuthenticationError => {
+                "check the credentials and permissions used to access the source"
+            }
             Self::Timeout => "check the source responsiveness or raise the configured timeout",
             Self::SchemaViolation => "compare the source data with the RawEvidenceSchema",
             Self::NormalizationError => "check the normalization mapping for the affected field",
