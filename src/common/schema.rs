@@ -14,6 +14,14 @@ use crate::error::{CollectorError, Result};
 
 pub const KIND: &str = "RawEvidenceSchema";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum AdditionalFieldsPolicy {
+    #[default]
+    Reject,
+    Allow,
+}
+
 /// `conversion` block of a field: native value -> evidence string.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldConversion {
@@ -41,27 +49,38 @@ pub struct RawEvidenceSchema {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SchemaFile {
+    #[serde(rename = "apiVersion")]
+    #[allow(dead_code)]
+    api_version: String,
     kind: String,
     metadata: MetaFile,
     spec: SpecFile,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MetaFile {
     name: String,
     version: String,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SpecFile {
+    #[allow(dead_code)]
+    owner: Option<String>,
+    #[allow(dead_code)]
+    encoding: Option<String>,
     message_type: Option<String>,
-    additional_fields: Option<String>,
+    #[serde(default)]
+    additional_fields: AdditionalFieldsPolicy,
     fields: Vec<FieldFile>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FieldFile {
     name: String,
     path: String,
@@ -73,9 +92,11 @@ struct FieldFile {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ConversionFile {
     operation: String,
+    #[allow(dead_code)]
+    source_value_kind: Option<String>,
     #[serde(default)]
     values: BTreeMap<String, String>,
     unmapped_value: Option<String>,
@@ -118,7 +139,7 @@ impl RawEvidenceSchema {
                     return Err(CollectorError::configuration(format!(
                         "'{origin}': field '{}' uses unsupported conversion operation '{}'",
                         field.name, c.operation
-                    )))
+                    )));
                 }
             };
             fields.push(RawField {
@@ -133,7 +154,7 @@ impl RawEvidenceSchema {
             name: file.metadata.name,
             version: file.metadata.version,
             message_type: file.spec.message_type,
-            reject_additional_fields: file.spec.additional_fields.as_deref() == Some("reject"),
+            reject_additional_fields: file.spec.additional_fields == AdditionalFieldsPolicy::Reject,
             fields,
         })
     }
@@ -144,5 +165,67 @@ impl RawEvidenceSchema {
 
     pub fn field_names(&self) -> Vec<String> {
         self.fields.iter().map(|f| f.name.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_schema() -> &'static str {
+        r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata:
+  name: test-schema
+  version: 1.0.0
+spec:
+  additionalFields: reject
+  fields:
+    - name: message_id
+      path: $.message_id
+      type: string
+      required: true
+"#
+    }
+
+    #[test]
+    fn rejects_additional_fields_by_default() {
+        let text = valid_schema().replace("  additionalFields: reject\n", "");
+        let schema = RawEvidenceSchema::parse(&text, "test.yaml").unwrap();
+        assert!(schema.reject_additional_fields);
+    }
+
+    #[test]
+    fn allows_additional_fields_when_explicitly_configured() {
+        let text = valid_schema().replace("reject", "allow");
+        let schema = RawEvidenceSchema::parse(&text, "test.yaml").unwrap();
+        assert!(!schema.reject_additional_fields);
+    }
+
+    #[test]
+    fn rejects_invalid_additional_fields_policy() {
+        let text = valid_schema().replace("reject", "rejcet");
+        let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
+        assert_eq!(error.category, crate::types::ErrorCategory::ConfigurationError);
+        assert!(error.message.contains("unknown variant"));
+    }
+
+    #[test]
+    fn rejects_unknown_yaml_keys() {
+        let text = valid_schema().replace("  additionalFields: reject\n", "  additionalFiled: reject\n");
+        let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
+        assert_eq!(error.category, crate::types::ErrorCategory::ConfigurationError);
+        assert!(error.message.contains("unknown field") || error.message.contains("unknown variant"));
+    }
+
+    #[test]
+    fn rejects_duplicate_field_names() {
+        let text = valid_schema().replace(
+            "      required: true\n",
+            "      required: true\n    - name: message_id\n      path: $.duplicate\n      type: string\n",
+        );
+        let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
+        assert!(error.message.contains("duplicate field name"));
     }
 }
