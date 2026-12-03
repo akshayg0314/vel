@@ -31,11 +31,22 @@ pub struct FieldConversion {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct FieldRange {
+    pub minimum: Option<serde_yaml::Value>,
+    pub maximum: Option<serde_yaml::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct RawField {
     pub name: String,
     pub path: String,
     pub field_type: String,
     pub required: bool,
+    pub range: Option<FieldRange>,
+    pub allowed_values: Vec<serde_yaml::Value>,
+    pub pattern: Option<String>,
+    pub minimum: Option<serde_yaml::Value>,
+    pub maximum: Option<serde_yaml::Value>,
     pub conversion: Option<FieldConversion>,
 }
 
@@ -88,7 +99,20 @@ struct FieldFile {
     field_type: String,
     #[serde(default)]
     required: bool,
+    range: Option<RangeFile>,
+    #[serde(rename = "allowedValues", default)]
+    allowed_values: Vec<serde_yaml::Value>,
+    pattern: Option<String>,
+    minimum: Option<serde_yaml::Value>,
+    maximum: Option<serde_yaml::Value>,
     conversion: Option<ConversionFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeFile {
+    minimum: Option<serde_yaml::Value>,
+    maximum: Option<serde_yaml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +175,14 @@ impl RawEvidenceSchema {
                 path: field.path,
                 field_type: field.field_type,
                 required: field.required,
+                range: field.range.map(|range| FieldRange {
+                    minimum: range.minimum,
+                    maximum: range.maximum,
+                }),
+                allowed_values: field.allowed_values,
+                pattern: field.pattern,
+                minimum: field.minimum,
+                maximum: field.maximum,
                 conversion,
             });
         }
@@ -242,5 +274,55 @@ spec:
         );
         let error = RawEvidenceSchema::parse(&text, "test.yaml").unwrap_err();
         assert!(error.message.contains("duplicate field name"));
+    }
+
+    #[test]
+    fn retains_field_constraints_and_loads_npu_example() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../interfaces/vendor-a-npu-evidence-layer-package/schemas/vendor-a-npu-status-v1.2.0.yaml");
+        let schema = if path.exists() {
+            RawEvidenceSchema::load(&path).unwrap()
+        } else {
+            RawEvidenceSchema::parse(
+                r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata:
+  name: vendor-a-npu-status
+  version: 1.2.0
+spec:
+  owner: runtime-vendor
+  encoding: json
+  messageType: VendorANpuStatus
+  additionalFields: reject
+  fields:
+    - name: inference_latency_us
+      path: $.inference_latency_us
+      type: uint32
+      required: false
+      range: {minimum: 0, maximum: 10000000}
+    - name: device_state
+      path: $.device_state
+      type: uint8
+      required: true
+      allowedValues: [0, 1, 2, 3]
+"#,
+                "vendor-a-npu-status-v1.2.0.yaml",
+            )
+            .unwrap()
+        };
+
+        let latency = schema.find("inference_latency_us").unwrap();
+        let range = latency.range.as_ref().unwrap();
+        assert_eq!(range.minimum.as_ref().unwrap().as_u64(), Some(0));
+        assert_eq!(range.maximum.as_ref().unwrap().as_u64(), Some(10_000_000));
+
+        let device_state = schema.find("device_state").unwrap();
+        let allowed: Vec<u64> = device_state
+            .allowed_values
+            .iter()
+            .filter_map(serde_yaml::Value::as_u64)
+            .collect();
+        assert_eq!(allowed, vec![0, 1, 2, 3]);
     }
 }
