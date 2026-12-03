@@ -1,0 +1,41 @@
+# *******************************************************************************
+# Copyright (c) 2026 Contributors to the Eclipse Foundation
+#
+# SPDX-License-Identifier: Apache-2.0
+# *******************************************************************************
+module(
+    name = "vel",
+    version = "0.1.0",
+)
+
+# Bazel global rules
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.17")
+bazel_dep(name = "rules_rust", version = "0.68.2-score")
+
+# Rust toolchain. Use the same Rust version as the Cargo workspace (see S-CORE baselibs).
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2021",
+    versions = ["1.90.0"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+# Third-party crates, resolved from the Cargo workspace so Cargo and Bazel use identical
+# versions. Targets are referenced as @vel_crates//:<crate>.
+#
+# NOTE: serde_yaml and libloading are not in the S-CORE score_crates list. They are
+# resolved here until they are approved there (or replaced).
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "vel_crates",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        "//:Cargo.toml",
+        "//src/common:Cargo.toml",
+    ],
+)
+use_repo(crate, "vel_crates")
+

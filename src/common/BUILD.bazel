@@ -1,0 +1,24 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+rust_library(
+    name = "vel_common",
+    srcs = glob(["**/*.rs"]),
+    crate_name = "vel_common",
+    edition = "2021",
+    deps = [
+        "@vel_crates//:serde",
+        "@vel_crates//:serde_yaml",
+        "@vel_crates//:tracing",
+        "@vel_crates//:tracing-subscriber",
+    ],
+)
+
+rust_test(
+    name = "vel_common_test",
+    crate = ":vel_common",
+    edition = "2021",
+)
