@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -15,4 +15,10 @@ rust_library(
         "@vel_crates//:tracing",
         "@vel_crates//:tracing-subscriber",
     ],
+)
+
+rust_test(
+    name = "vel_common_test",
+    crate = ":vel_common",
+    edition = "2021",
 )
