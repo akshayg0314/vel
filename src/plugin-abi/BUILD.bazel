@@ -1,5 +1,5 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -13,6 +13,12 @@ rust_library(
     edition = "2021",
 )
 
+rust_test(
+    name = "vel_plugin_abi_test",
+    crate = ":vel_plugin_abi",
+    edition = "2021",
+)
+
 # Language-neutral C ABI header + the C++ plugin SDK (header-only). C++ plugins depend on this.
 cc_library(
     name = "plugin_sdk",
@@ -21,4 +27,10 @@ cc_library(
         "include/vel/plugin_sdk.hpp",
     ],
     strip_include_prefix = "include",
+)
+
+cc_test(
+    name = "plugin_sdk_test",
+    srcs = ["tests/plugin_sdk_test.cpp"],
+    deps = [":plugin_sdk"],
 )

@@ -138,3 +138,48 @@ pub unsafe fn write_c_error(buffer: *mut c_char, len: usize, message: &str) {
     std::ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buffer, count);
     *buffer.add(count) = 0;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_constants_and_symbols_are_stable() {
+        assert_eq!(ABI_VERSION, 1);
+        assert_eq!(SYMBOL_ABI_VERSION, "vel_plugin_abi_version");
+        assert_eq!(SYMBOL_CREATE_DEFAULT, "vel_plugin_create_binding_provider");
+        assert_eq!(SYMBOL_DESTROY, "vel_plugin_destroy_binding_provider");
+    }
+
+    #[test]
+    fn error_buffer_handles_null_and_empty_inputs() {
+        unsafe {
+            write_c_error(std::ptr::null_mut(), 32, "ignored");
+            write_c_error(std::ptr::null_mut(), 0, "ignored");
+        }
+
+        let mut buffer = [b'X'; 8];
+        unsafe { write_c_error(buffer.as_mut_ptr().cast(), 0, "message") }
+        assert_eq!(buffer, [b'X'; 8]);
+    }
+
+    #[test]
+    fn error_buffer_is_truncated_and_always_null_terminated() {
+        let mut buffer = [0 as c_char; 8];
+        unsafe { write_c_error(buffer.as_mut_ptr(), buffer.len(), "too-long-message") }
+
+        let value = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy();
+        assert_eq!(value, "too-lon");
+        assert_eq!(buffer[7], 0);
+    }
+
+    #[test]
+    fn error_buffer_exact_message_fits() {
+        let mut buffer = [0 as c_char; 6];
+        unsafe { write_c_error(buffer.as_mut_ptr(), buffer.len(), "hello") }
+
+        let value = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy();
+        assert_eq!(value, "hello");
+        assert_eq!(buffer[5], 0);
+    }
+}
