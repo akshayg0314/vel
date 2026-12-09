@@ -1,0 +1,24 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+# Rust side of the C ABI contract.
+rust_library(
+    name = "vel_plugin_abi",
+    srcs = ["lib.rs"],
+    crate_name = "vel_plugin_abi",
+    edition = "2021",
+)
+
+# Language-neutral C ABI header + the C++ plugin SDK (header-only). C++ plugins depend on this.
+cc_library(
+    name = "plugin_sdk",
+    hdrs = [
+        "include/vel/plugin_abi.h",
+        "include/vel/plugin_sdk.hpp",
+    ],
+    strip_include_prefix = "include",
+)

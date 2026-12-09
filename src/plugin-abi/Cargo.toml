@@ -1,0 +1,12 @@
+[package]
+name = "vel-plugin-abi"
+description = "Stable C-ABI contract between the VEL collector core and field-binding plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]

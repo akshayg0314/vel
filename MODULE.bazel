@@ -35,6 +35,7 @@ crate.from_cargo(
     manifests = [
         "//:Cargo.toml",
         "//src/common:Cargo.toml",
+        "//src/plugin-abi:Cargo.toml",
     ],
 )
 use_repo(crate, "vel_crates")

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "src/common",
+    "src/plugin-abi",
 ]
 
 [workspace.package]
@@ -12,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 vel-common = { path = "src/common" }
+vel-plugin-abi = { path = "src/plugin-abi" }
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 tracing = "0.1"
