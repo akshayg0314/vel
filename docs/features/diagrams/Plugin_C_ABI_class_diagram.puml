@@ -1,0 +1,214 @@
+@startuml
+title VEL | Plugin C-ABI Interface Boundary | Class Diagram (LLD)
+skinparam backgroundColor #F5F5F5
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam ArrowColor #4F5D75
+skinparam classBorderColor #2D3142
+skinparam classBackgroundColor #FFFFFF
+skinparam classFontColor #2D3142
+skinparam classAttributeFontColor #2D3142
+skinparam noteBackgroundColor #FFFFFF
+skinparam noteBorderColor #BFC0C0
+skinparam packageBorderColor #2D3142
+skinparam packageBackgroundColor #FFFFFF
+skinparam packageFontColor #2D3142
+
+package "VEL Core (Rust, host side)" as HostSide {
+  class SCoreCollector <<concrete, one per config>> {
+    -provider : Box<dyn StateFieldBindingProvider>
+    -mapper : ConfigDrivenStateMapper
+    +from_config(config, config_path, plugin_dir)
+    +subscribe(on_update) : bool
+    +on_activate() : provider.start()
+    +on_terminate() : provider.stop()
+    +read_records() : begin_cycle, then map_to_raw_record
+    +report_dropped_events()
+  }
+
+  class PluginLoader <<shared, module-neutral>> {
+    -plugin_dir : PathBuf
+    +load(spec : ProviderSpec, host : HostSettings) : Result<Box<dyn StateFieldBindingProvider>, CollectorError>
+    -load_generic(spec, host)
+    -load_plugin(spec, host)
+    +resolve_library(library) : Result<PathBuf>
+    +unload(provider)
+  }
+
+  class HostSettings <<struct>> {
+    +collector_id
+    +source_ref
+    +resource_id
+    +input_queue_depth
+    +read_timeout_ms
+  }
+
+  interface StateFieldBindingProvider <<Rust trait = IStateFieldBindingProvider>> {
+    +field_names() : Vec<String>
+    +read_field(name) : Option<String>
+    +subscribe(on_update : UpdateHandler) : bool
+    +start() : Result<(), ProviderError>
+    +stop()
+    +begin_cycle() : Result<bool, ProviderError>
+    +has_pending() : bool
+    +take_dropped_events() : u64
+    +received_events() : u64
+  }
+
+  class GenericFieldBindings <<built-in, kind: generic>> {
+    transports: file, command
+    pull-only: subscribe() returns false
+  }
+
+  class PluginProvider <<kind: plugin adapter>> {
+    -raw : *mut VelBindingProviderV1
+    -destroy : DestroyFn
+    -handler : Option<*mut UpdateHandler>
+    -library : Option<Library>
+    -take_string(ptr) : copy + free_string
+    +Drop: stop, unsubscribe, destroy, free handler, dlclose
+  }
+
+  class SettingsTable <<owns C strings>> {
+    -strings : Vec<CString>
+    -entries : Vec<VelKeyValue>
+    -abi : VelPluginSettings
+  }
+
+  class "host_log / trampoline" as HostCallbacks <<extern "C" fn>> {
+    host_log(user, level, event, message)
+    trampoline(user) : catch_unwind around UpdateHandler
+  }
+
+  class ConfigDrivenStateMapper <<shared>> {
+    +map_to_raw_record(provider, now)
+  }
+}
+
+package "C-ABI Boundary  (vel-plugin-abi crate  |  include/vel/plugin_abi.h)" as Boundary {
+  class "Exported symbols (plugin library)" as Exports <<extern "C">> {
+    +vel_plugin_abi_version() : int32_t
+    +vel_plugin_create_binding_provider(settings, error, error_len) : VelBindingProviderV1*
+    +vel_plugin_destroy_binding_provider(provider)
+  }
+
+  class VelPluginSettings <<repr(C)>> {
+    +count : size_t
+    +entries : const VelKeyValue*
+    +log : VelLogFn
+    +log_user : void*
+  }
+
+  class VelKeyValue <<repr(C)>> {
+    +key : const char*
+    +value : const char*
+  }
+
+  class VelBindingProviderV1 <<repr(C) function table>> {
+    +abi_version : int32_t
+    +ctx : void*
+    +field_count(ctx) : size_t
+    +field_name(ctx, index) : char*
+    +read_field(ctx, name) : char*
+    +subscribe(ctx, cb, user) : int32_t
+    +start(ctx, error, error_len) : uint16_t
+    +stop(ctx)
+    +begin_cycle(ctx) : int32_t
+    +has_pending(ctx) : int32_t
+    +take_dropped_events(ctx) : uint64_t
+    +received_events(ctx) : uint64_t
+    +free_string(s)
+  }
+
+  class "VEL_ERR_* / VEL_LOG_* constants" as Consts {
+    CONFIGURATION 1001 .. INTERNAL 1999
+    DEBUG 0 .. ERROR 3
+  }
+}
+
+package "Plugin (C++ or any C-exporting language, independently built)" as PluginSide {
+  abstract class "vel::sdk::FieldBindingProvider" as SdkProvider {
+    +FieldNames() : vector<string>
+    +ReadField(name) : optional<string>
+    +Subscribe(on_update) : bool
+    +Start() : optional<StartError>
+    +Stop()
+    +BeginCycle() : bool
+    +HasPending() : bool
+    +TakeDroppedEvents() : uint64
+    +ReceivedEvents() : uint64
+  }
+
+  class "vel::sdk::Settings / Logger" as SdkSettings {
+    +values : map<string,string>
+    +Get(key, fallback)
+    +log : Logger
+  }
+
+  class "VEL_DEFINE_PLUGIN(factory)" as DefineMacro <<macro>> {
+    defines the 3 exported symbols
+    Guard(): no exception crosses the boundary
+  }
+
+  class "<Module>FieldBindings" as ModulePlugin <<module-specific, e.g. Lifecycle>> {
+    native S-CORE API access
+    one immutable snapshot per event
+  }
+}
+
+SCoreCollector --> PluginLoader : load(field_binding_provider, HostSettings)
+SCoreCollector --> HostSettings : builds
+SCoreCollector --> ConfigDrivenStateMapper : map_to_raw_record(provider)
+SCoreCollector o-- StateFieldBindingProvider : owns
+ConfigDrivenStateMapper ..> StateFieldBindingProvider : field_names / read_field only
+GenericFieldBindings ..|> StateFieldBindingProvider
+PluginProvider ..|> StateFieldBindingProvider
+PluginLoader ..> GenericFieldBindings : kind generic
+PluginLoader ..> PluginProvider : kind plugin
+PluginLoader ..> SettingsTable : builds
+SettingsTable *-- VelPluginSettings
+VelPluginSettings "1" *-- "0..*" VelKeyValue
+VelPluginSettings ..> HostCallbacks : log fn pointer (host_log)
+PluginProvider ..> HostCallbacks : registers trampoline as UpdateCallback
+PluginLoader ..> Exports : dlsym + call
+PluginProvider ..> VelBindingProviderV1 : every call goes through the table
+Exports ..> VelBindingProviderV1 : create returns / destroy consumes
+
+DefineMacro ..> Exports : defines
+DefineMacro ..> SdkProvider : wraps factory result
+DefineMacro ..> VelBindingProviderV1 : fills table (trampolines)
+ModulePlugin --|> SdkProvider
+SdkSettings ..> VelPluginSettings : converted from
+VelBindingProviderV1 ..> Consts : codes
+
+note right of VelBindingProviderV1
+  • Function table instead of C++ vtable: no dependency on a
+    C++ standard library, compiler or Rust ABI on either side
+  • Strings returned by the plugin (field_name / read_field) are
+    allocated by the plugin and MUST be released via free_string
+  • Every function callable from any thread; none may throw/unwind
+  • subscribe: 1 = event-driven, 0 = pull-only (cb unused);
+    cb == NULL unregisters
+  • start: 0 = ok, otherwise VEL_ERR_* code + message in error buffer
+  • Plugin owns its input queue: drops are counted and reported
+    via take_dropped_events()
+end note
+
+note bottom of Boundary
+  • Source of truth: plugin_abi.h; Rust mirror in vel-plugin-abi/lib.rs
+  • Layout guarded by static_assert (64-bit: VelKeyValue 16,
+    VelPluginSettings 32, VelBindingProviderV1 104 bytes)
+  • Any layout/semantic change bumps VEL_PLUGIN_ABI_VERSION
+    (currently 1); host refuses to load on mismatch
+  • vel-plugin-abi has no dependencies: plugin never links VEL core
+  • Host-added reserved settings keys: vel.collector_id, vel.source_ref,
+    vel.resource_id, vel.input_queue_depth, vel.read_timeout_ms
+end note
+
+note left of PluginLoader
+  • Every load failure returns CollectorError CONFIGURATION_ERROR
+    (logged with stage=PLUGIN); the collector does not start
+  • Settings strings are host-owned and valid during create only;
+    plugin must not keep the pointers. log stays valid until destroy
+end note
+@enduml

@@ -1,0 +1,102 @@
+@startuml
+title VEL | Plugin C-ABI Usage | Load, Collect, Unload | Sequence Diagram
+skinparam backgroundColor #F5F5F5
+skinparam shadowing false
+skinparam roundCorner 8
+skinparam ArrowColor #4F5D75
+skinparam sequenceLifeLineBorderColor #2D3142
+skinparam participantBorderColor #2D3142
+skinparam participantBackgroundColor #FFFFFF
+skinparam noteBackgroundColor #FFFFFF
+skinparam noteBorderColor #BFC0C0
+
+participant "vel_collector\n(host process)" as RT
+participant SCoreCollector as COL
+participant PluginLoader as PL
+participant "PluginProvider\n(Rust adapter)" as LP
+participant ConfigDrivenStateMapper as MAP
+participant "Plugin library\n(exports + provider table)" as PLG
+participant "Native source\n(e.g. S-CORE mw::com)" as SRC
+
+== Load (fieldBindingProvider.kind: plugin) ==
+RT -> COL : from_config(config, config_path, plugin_dir)
+COL -> COL : build HostSettings\n(collector_id, source_ref, resource_id,\ninput_queue_depth, read_timeout_ms)
+COL -> PL : load(field_binding_provider, HostSettings)
+PL -> PL : config plugin.abiVersion == ABI_VERSION ?
+PL -> PL : resolve_library(): reject absolute / ".." paths,\ncanonicalize, must stay inside plugin dir
+PL -> PLG : dlopen(library)
+PL -> PLG : dlsym vel_plugin_abi_version,\nplugin.entryPoint, vel_plugin_destroy_binding_provider
+PL -> PLG : vel_plugin_abi_version()
+PLG --> PL : version (must equal ABI_VERSION)
+PL -> PL : build VelPluginSettings (plugin.settings + vel.* keys\n+ host_log), error buffer 512 bytes
+PL -> PLG : create(settings, error, error_len)
+PLG --> PL : VelBindingProviderV1* (NULL + message on failure)
+PL -> PL : table.abi_version == ABI_VERSION ?\n(else destroy(table) and fail)
+PL --> COL : Box<PluginProvider>
+note over PL, COL
+  Any failure above: CollectorError CONFIGURATION_ERROR (1001),
+  logged stage=PLUGIN. The collector does not start; other
+  collectors are unaffected.
+end note
+
+== Subscribe, trigger selection and activate ==
+RT -> COL : subscribe(on_update)
+COL -> LP : subscribe(on_update)
+LP -> PLG : table.subscribe(ctx, trampoline, boxed handler)
+PLG --> LP : 1 = event-driven / 0 = pull-only (handler freed)
+RT -> RT : trigger = event if push, else periodic;\n--trigger event on a pull-only source is rejected
+loop until activated, wait budget (--wait-secs) used up or error not recoverable
+  RT -> COL : activate()
+  COL -> LP : on_activate -> start()
+  LP -> PLG : table.start(ctx, error, len)
+  PLG -> SRC : connect
+  PLG --> LP : 0, or VEL_ERR_* code + message
+  LP --> COL : Ok, or ProviderError mapped to collector error category
+  note right: Source not up yet (SOURCE_UNAVAILABLE): retry,\nthe source may start after the collector
+end
+
+== Collection cycle (event-driven) ==
+SRC -> PLG : native event (any thread)
+PLG -> PLG : build immutable snapshot and enqueue;\ndrop and count it if the input queue is full
+PLG -> LP : trampoline(user) [UpdateCallback]
+LP -> RT : on_update() (catch_unwind guarded)
+RT -> COL : collect() -> read_records()
+COL -> LP : begin_cycle()
+LP -> PLG : table.begin_cycle(ctx)
+PLG --> LP : 1 latched / 0 none pending
+alt nothing pending
+  COL --> RT : no records
+else snapshot latched
+  COL -> MAP : map_to_raw_record(provider, now)
+  MAP -> LP : field_names()
+  LP -> PLG : field_count(ctx), field_name(ctx, i)
+  loop each configured schema field
+    MAP -> LP : read_field(name)
+    LP -> PLG : table.read_field(ctx, name)
+    PLG --> LP : char* raw native value (plugin-allocated) or NULL
+    LP -> LP : copy into Rust String
+    LP -> PLG : table.free_string(char*)
+    LP --> MAP : Option<String>
+  end
+  MAP -> MAP : apply conversion (enumMap), validate against\nRawEvidenceSchema
+  alt schema violations
+    COL -> COL : report SCHEMA_VIOLATION diagnostics,\ndrop the record, keep collecting
+  else valid
+    COL --> RT : raw_state_records
+  end
+end
+RT -> COL : report_dropped_events()
+COL -> LP : take_dropped_events()
+LP -> PLG : table.take_dropped_events(ctx)
+note right: Non-zero count becomes a RESOURCE_EXHAUSTION\nwarning in CollectorDiagnostics
+
+== Terminate and unload ==
+RT -> COL : terminate()
+COL -> LP : on_terminate -> stop()
+LP -> PLG : table.stop(ctx)
+RT -> PL : unload(provider) (drops the provider)
+LP -> PLG : stop(ctx), subscribe(ctx, NULL, NULL)
+LP -> PLG : vel_plugin_destroy_binding_provider(table)
+LP -> LP : free boxed handler
+LP -> PLG : dlclose (Library dropped last)
+@enduml
