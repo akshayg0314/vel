@@ -95,11 +95,20 @@ spec:
   1. `plugin.library`를 Evidence Runtime의 구성된 플러그인 디렉토리에 대해 해석합니다. 해석된 경로는 해당 디렉토리 안에 있어야 하며, 이를 벗어나는 경로(외부 절대 경로, `..` 세그먼트)는 `CONFIGURATION_ERROR`로 거부됩니다.
   2. 플러그인 아티팩트를 로드합니다(배포 모델 — `dlopen`을 통한 인프로세스 공유 라이브러리 또는 IPC를 통한 아웃오브프로세스 프로바이더 — 은 배포 결정이며, 아래 C-ABI 계약은 두 경우 모두 동일합니다).
   3. 이름(`plugin.entryPoint`, 예: `vel_plugin_create_binding_provider`)으로 **안정적이고 버전 관리된 C-ABI 진입점**을 해석합니다.
-  4. 플러그인이 보고한 ABI 버전(내보낸 `extern "C" int vel_plugin_abi_version()`, 또는 진입점이 반환하는 동등한 버전 필드)을 VEL 코어가 지원하는 ABI 버전과 대조하고, 불일치 시 로드를 거부합니다(`CONFIGURATION_ERROR`).
-  5. 진입점을 호출하여 `plugin.settings`(VEL 코어에는 불투명, 플러그인에만 의미 있음)를 전달하고, `IStateFieldBindingProvider*` 인스턴스와 함께 일치하는 `extern "C" void vel_plugin_destroy_binding_provider(IStateFieldBindingProvider*)` 정리 함수를 받습니다.
+  4. ABI 버전을 세 곳에서 VEL 코어가 지원하는 ABI 버전과 대조하고, 하나라도 불일치하면 로드를 거부합니다(`CONFIGURATION_ERROR`): 구성의 `plugin.abiVersion`(라이브러리를 열기 전), 내보낸 `extern "C" int32_t vel_plugin_abi_version()`, 그리고 진입점이 반환하는 프로바이더 테이블의 `abi_version` 필드.
+  5. 진입점을 `VelPluginSettings`(불투명한 `plugin.settings` 키/값 항목, 호스트가 추가하는 예약된 `vel.*` 키 `vel.collector_id`, `vel.source_ref`, `vel.resource_id`, `vel.input_queue_depth`, `vel.read_timeout_ms`, 호스트 로그 콜백)와 오류 버퍼와 함께 호출하여 `VelBindingProviderV1*`를 받습니다(실패 시 NULL과 오류 메시지). 일치하는 정리 함수는 `extern "C" void vel_plugin_destroy_binding_provider(VelBindingProviderV1*)`입니다.
 - **실패 처리.** 1-5단계의 모든 실패(라이브러리 없음, 심볼 누락, ABI 불일치, 인스턴스화 오류)는 `CollectorDiagnostics`를 통해 `CONFIGURATION_ERROR`로 보고됩니다; 해당 수집기는 시작하지 않으며, 다른 수집기는 영향을 받지 않습니다. 수집기 중지 시 로더는 플러그인의 destroy 함수를 호출한 다음 플러그인을 언로드합니다.
 - **하드코딩된 레지스트리 없음.** `PluginLoader`는 알려진 플러그인이나 모듈 이름의 내장 목록을 보유하지 않습니다. 모든 플러그인은 해당 수집기 자체 구성에 선언된 `library`/`entryPoint` 경로에서만 검색됩니다. 새 플러그인 기반 모듈을 추가한다는 것은: 플러그인을 자체 독립 버전 아티팩트로 빌드하고, VEL 옆에 배포하고, 새 수집기 구성을 그 아티팩트를 가리키게 하는 것입니다 — **VEL 코어 소스 변경 0, 새 수집기 하위 클래스 0, VEL 코어 재빌드 0.**
-- **안정적인 플러그인 계약.** 플러그인은 `IStateFieldBindingProvider`(Section 3.5)와 위의 두 C-ABI 진입점 외에는 아무것도 구현하지 않습니다. `ConfigDrivenStateMapper`, `CollectorDiagnostics`, 스키마 검증, 정규화를 구현하지 않습니다 — 그것들은 공유 VEL 코어 인프라로 남아 있으며, 어떤 플러그인도 건드리지 않습니다.
+- **C-ABI 경계.** 경계를 넘을 때 `IStateFieldBindingProvider`는 `VelBindingProviderV1`, 즉 불투명 `ctx`를 가진 `repr(C)` 함수 포인터 테이블(`field_count`, `field_name`, `read_field`, `subscribe`, `start`, `stop`, `begin_cycle`, `has_pending`, `take_dropped_events`, `received_events`, `free_string`)로 표현되므로 양쪽 모두 C++ 표준 라이브러리, 컴파일러 버전, Rust ABI에 의존하지 않습니다. 규칙: 플러그인이 반환한 문자열은 플러그인이 할당하고 `free_string`으로 해제합니다; 모든 함수는 어느 스레드에서나 호출 가능하며 경계를 넘어 예외를 던지거나 언와인드하지 않습니다; `start`는 `0` 또는 `VEL_ERR_*` 코드(Section 5.1과 동일한 번호)를 반환하고 메시지는 호출자가 제공한 버퍼에 기록합니다; `subscribe`는 이벤트 기반이면 `1`, 풀 전용이면 `0`을 반환합니다. `include/vel/plugin_abi.h`가 기준 원본이고 `vel-plugin-abi`는 의존성 없는 Rust 미러이며, 구조체 크기는 양쪽에서 단언되고, 레이아웃이나 의미 변경 시 `VEL_PLUGIN_ABI_VERSION`을 올립니다. C++ 플러그인은 헤더 전용 `plugin_sdk.hpp`(`FieldBindingProvider` + `VEL_DEFINE_PLUGIN(factory)`)를 사용하며, 이는 세 개의 내보내기 심볼을 정의하고 예외를 오류 반환으로 변환합니다.
+
+  ![플러그인 C-ABI 경계 클래스 다이어그램](../../../features/assets/Plugin_C_ABI_class_diagram.svg)
+
+  [PlantUML 소스](../../../features/diagrams/Plugin_C_ABI_class_diagram.puml)
+
+  ![플러그인 C-ABI 사용 시퀀스 다이어그램](../../../features/assets/Plugin_C_ABI_sequence.svg)
+
+  [PlantUML 소스](../../../features/diagrams/Plugin_C_ABI_sequence.puml)
+- **안정적인 플러그인 계약.** 플러그인은 `IStateFieldBindingProvider`(Section 3.5, `VelBindingProviderV1`로 표현)와 위의 세 개의 C-ABI 내보내기 심볼 외에는 아무것도 구현하지 않습니다. `ConfigDrivenStateMapper`, `CollectorDiagnostics`, 스키마 검증, 정규화를 구현하지 않습니다 — 그것들은 공유 VEL 코어 인프라로 남아 있으며, 어떤 플러그인도 건드리지 않습니다.
 - **배포 모델 참고.** 플러그인 배포 모델(인프로세스 공유 라이브러리 대 아웃오브프로세스 프로바이더)은 이 계약에 의해 의도적으로 고정되지 않습니다; 둘 다 위의 안정적인 C-ABI 진입점과 호환됩니다. 인프로세스 공유 라이브러리를 선택하면 플러그인 충돌이 호스팅 Evidence Runtime 프로세스에 영향을 줄 수 있습니다; 이 트레이드오프는 더 낮은 지연 시간과 더 단순한 배포를 위해 수용되며, 완화책은 `CollectorDiagnostics`/`health_probe()`(Section 4.3)와 Evidence Runtime 호스트의 프로세스 수준 감독(예: 충돌 시 재시작)입니다. 아웃오브프로세스 프로바이더는 대신 IPC 경계 뒤에서 플러그인 결함을 격리하지만, 추가 배포 및 IPC 오버헤드 비용이 듭니다.
 
 ### 3.7 필드 값 변환 (공통 수집기 내부 구조)
