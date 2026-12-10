@@ -70,7 +70,7 @@ typedef struct VelKeyValue {
 
 /*
  * plugin.settings of the collector config plus runtime values the host adds under the reserved
- * "vel." prefix (vel.collector_id, vel.source_ref, vel.resource_id, vel.input_queue_depth).
+ * "vel." prefix (vel.collector_id, vel.source_ref, vel.resource_id, vel.input_queue_depth, vel.read_timeout_ms).
  * `log` and `log_user` stay valid until the provider is destroyed; the plugin must copy them.
  */
 typedef struct VelPluginSettings {

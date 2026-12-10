@@ -54,7 +54,7 @@ pub struct VelKeyValue {
 
 /// Plugin settings: `plugin.settings` of the collector config plus the runtime values the host
 /// adds under the reserved `vel.` prefix (`vel.collector_id`, `vel.source_ref`, `vel.resource_id`,
-/// `vel.input_queue_depth`). `log`/`log_user` stay valid until the provider is destroyed.
+/// `vel.input_queue_depth`, `vel.read_timeout_ms`). `log`/`log_user` stay valid until the provider is destroyed.
 #[repr(C)]
 pub struct VelPluginSettings {
     pub count: usize,
