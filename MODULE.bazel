@@ -26,7 +26,6 @@ register_toolchains("@rust_toolchains//:all")
 # Third-party crates, resolved from the Cargo workspace so Cargo and Bazel use identical
 # versions. Targets are referenced as @vel_crates//:<crate>.
 #
-# NOTE: serde_yaml and libloading are not in the S-CORE score_crates list. They are
 # resolved here until they are approved there (or replaced).
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(
@@ -34,6 +33,7 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
+        "//src/collector:Cargo.toml",
         "//src/common:Cargo.toml",
         "//src/plugin-abi:Cargo.toml",
     ],

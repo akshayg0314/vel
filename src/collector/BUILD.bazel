@@ -1,0 +1,26 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+rust_library(
+    name = "vel_collector",
+    srcs = glob(["*.rs"]),
+    crate_name = "vel_collector",
+    edition = "2021",
+    deps = [
+        "//src/common:vel_common",
+        "//src/plugin-abi:vel_plugin_abi",
+        "@vel_crates//:regex",
+        "@vel_crates//:serde",
+        "@vel_crates//:serde_yaml",
+        "@vel_crates//:tracing",
+    ],
+)
+
+rust_test(
+    name = "vel_collector_test",
+    crate = ":vel_collector",
+    edition = "2021",
+)
