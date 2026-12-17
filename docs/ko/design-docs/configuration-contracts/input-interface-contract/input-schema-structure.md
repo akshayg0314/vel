@@ -31,7 +31,7 @@ VEL 아키텍처에서 입력 계약은 구성 기반입니다. 각 소스(런�
 - **필드 목록** — 각 필드는 다음을 가집니다:
   - `name` — 구성 참조에 사용되는 논리적 필드 이름.
   - `path` — 원시 레코드의 필드에 대한 JSONPath (RFC 9535).
-  - `type` — 데이터 유형 (string, number, integer, uint64, boolean, enum 등).
+  - `type` — 데이터 유형 (string, number, int32, uint64, bool, enum 등).
   - `required` — 필드가 반드시 존재해야 하는지 여부.
   - 선택적 제약 조건: `range`, `allowedValues`, `pattern`, `minimum`, `maximum`.
   - 선택적 `conversion` — [source-collector-interface-design.md Section 3.7](../../evidence-ingestion/source-collector-interface-design.md#37-필드-값-변환-공통-수집기-내부-구조) 참조. raw 값이 인터페이스별, 잠재적으로 개방형 값 집합(예: 향후 소스 릴리스에서 늘어날 수 있는 네이티브 enum)에서 비롯된 필드에 사용됩니다: 현재 알려진 raw 라벨에서 evidence 문자열 형태로의 `values` 맵과, 아직 그 맵에 없는 값에 대한 `unmappedValue`(기본값 `"unknown"`)를 선언합니다 — 인식되지 않은 raw 값은 거부되거나 그대로 보존되지 않고 해당 표준 문자열로 표시됩니다. **`conversion`을 사용하는 필드는 `type: enum`/`allowedValues`가 아닌 `type: string`으로 선언됩니다** — 언제 어느 것을 선호할지에 대해서는 아래 Section 3.5를 참조하십시오.
@@ -61,12 +61,14 @@ VEL 아키텍처에서 입력 계약은 구성 기반입니다. 각 소스(런�
 | 유형 | 설명 | 예시 |
 | --- | --- | --- |
 | `string` | UTF-8 텍스트 | `source_id` |
-| `uint64` / `uint32` / `uint8` | 부호 없는 정수 | `timestamp_ns`, `device_state` |
-| `int64` / `int32` | 부호 있는 정수 | 부호 있는 메트릭 |
+| `uint64` / `uint32` / `uint16` / `uint8` | 부호 없는 정수 | `timestamp_ns`, `device_state` |
+| `int64` / `int32` / `int16` / `int8` | 부호 있는 정수 | 부호 있는 메트릭 |
 | `number` | 부동 소수점 | ms 단위 지연 시간 |
-| `boolean` | 참/거짓 | 플래그 |
+| `bool` | 참/거짓 | 플래그 |
 | `enum` | 제한된 값 집합 | `device_state` 허용 값 |
 | `array` | 값 목록 | 다중 값 메트릭 |
+
+수집기의 `ConfigDrivenStateMapper`는 `string`, `enum`, `bool`, `number` 및 위의 정수 유형을 지원합니다. 모든 raw 값은 선언된 유형의 폭에 대해 검사됩니다(예: `300`은 유효한 `uint8`이 아닙니다). 그 외의 유형(예: `array`)을 선언한 스키마는 검증을 검사 없이 통과하지 않고, 수집기를 생성할 때 `CONFIGURATION_ERROR`로 거부됩니다.
 
 ### 3.6 제약 조건
 
