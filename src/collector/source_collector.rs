@@ -15,11 +15,12 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::core::CollectorCore;
 use crate::error::{CollectorError, Result};
+use crate::executor::{self, InFlight, PoolError};
 use crate::types::{
     AdapterDiagnostic, CollectionMetadata, CollectionTrigger, CollectionWindow,
     CollectorLifecycleState, ErrorCategory, HealthStatus, RawStateRecord,
@@ -219,44 +220,147 @@ impl CollectionHandle {
     fn lost() -> CollectorError {
         CollectorError::new(
             ErrorCategory::InternalError,
-            "the collection thread ended without a result",
+            "the collection worker ended without a result",
         )
     }
 }
 
-/// Start one collection cycle on its own thread and return its handle. Cycles of the same
-/// collector are serialized by the mutex, so the collector's state machine is never entered
-/// twice at once.
+/// Start one collection cycle on the shared collection pool and return its handle.
+///
+/// Resource policy:
+///
+/// * Cycles run on a fixed set of reusable workers shared by all collectors, fed through a
+///   bounded queue. A full queue completes the handle with `RESOURCE_EXHAUSTION`.
+/// * At most one cycle per collector is in flight (queued or running). A request that arrives
+///   meanwhile is not queued: its handle completes at once with `RESOURCE_EXHAUSTION`
+///   ("already in progress"). For a `periodic` collector this coalesces the tick into the cycle
+///   already under way. For an `event` collector nothing is lost, because the provider keeps
+///   every pending snapshot and the next cycle latches the oldest one; the caller starts
+///   another cycle when the current one has finished and `has_pending()` is still true. An
+///   `on_demand` caller gets the explicit rejection and decides whether to retry.
+/// * The collector's mutex still guards its state machine, so it is never entered twice.
 pub fn collect_async<C>(collector: &Arc<Mutex<C>>) -> CollectionHandle
 where
     C: SourceCollector + Send + 'static,
 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static IN_FLIGHT: OnceLock<InFlight<usize>> = OnceLock::new();
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (sender, receiver) = mpsc::channel();
-    let worker_sender = sender.clone();
-    let target = Arc::clone(collector);
-    let spawned = std::thread::Builder::new()
-        .name(format!("vel-collect-{id}"))
-        .spawn(move || {
-            let result = match target.lock() {
-                Ok(mut collector) => collector.collect(),
-                Err(_) => Err(CollectorError::new(
-                    ErrorCategory::InternalError,
-                    "collector state poisoned by an earlier panic",
-                )),
-            };
-            let _ = worker_sender.send(result);
-        });
-    if let Err(error) = spawned {
-        let _ = sender.send(Err(CollectorError::new(
-            ErrorCategory::ResourceExhaustion,
-            format!("cannot start the collection thread: {error}"),
-        )));
-    }
-    CollectionHandle {
+    let handle = CollectionHandle {
         id,
         receiver,
         delivered: false,
+    };
+
+    // The job owns an `Arc` of the collector, so its address is a stable key until the claim
+    // is released.
+    let key = Arc::as_ptr(collector) as *const () as usize;
+    let Some(claim) = IN_FLIGHT.get_or_init(InFlight::new).try_acquire(key) else {
+        let _ = sender.send(Err(CollectorError::new(
+            ErrorCategory::ResourceExhaustion,
+            "a collection of this collector is already in progress",
+        )));
+        return handle;
+    };
+
+    let worker_sender = sender.clone();
+    let target = Arc::clone(collector);
+    let submitted = executor::collection_pool().submit(move || {
+        let _claim = claim;
+        let result = match target.lock() {
+            Ok(mut collector) => collector.collect(),
+            Err(_) => Err(CollectorError::new(
+                ErrorCategory::InternalError,
+                "collector state poisoned by an earlier panic",
+            )),
+        };
+        let _ = worker_sender.send(result);
+    });
+    if let Err(error) = submitted {
+        let message = match error {
+            PoolError::Saturated => "the collection queue is full",
+            PoolError::Unavailable => "no collection worker is running",
+        };
+        let _ = sender.send(Err(CollectorError::new(
+            ErrorCategory::ResourceExhaustion,
+            message,
+        )));
+    }
+    handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::CollectorCoreConfig;
+    use std::sync::mpsc::Sender;
+
+    /// Collector whose `read_records` blocks until the test releases it.
+    struct GatedCollector {
+        core: CollectorCore,
+        entered: Sender<()>,
+        gate: Receiver<()>,
+    }
+
+    impl SourceCollector for GatedCollector {
+        fn core(&self) -> &CollectorCore {
+            &self.core
+        }
+        fn core_mut(&mut self) -> &mut CollectorCore {
+            &mut self.core
+        }
+        fn read_records(&mut self) -> Result<Vec<RawStateRecord>> {
+            let _ = self.entered.send(());
+            let _ = self.gate.recv_timeout(Duration::from_secs(10));
+            Ok(Vec::new())
+        }
+    }
+
+    fn gated() -> (Arc<Mutex<GatedCollector>>, Receiver<()>, Sender<()>) {
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut collector = GatedCollector {
+            core: CollectorCore::new(CollectorCoreConfig::new(
+                "test-collector",
+                "test-source",
+                CollectionTrigger::OnDemand,
+            )),
+            entered,
+            gate,
+        };
+        collector.activate().unwrap();
+        (Arc::new(Mutex::new(collector)), entered_rx, release)
+    }
+
+    #[test]
+    fn second_request_for_a_running_collector_is_rejected() {
+        let (collector, entered, release) = gated();
+        let mut first = collect_async(&collector);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let mut second = collect_async(&collector);
+        let rejected = second
+            .wait_timeout(Duration::from_secs(5))
+            .expect("rejection is immediate")
+            .unwrap_err();
+        assert_eq!(rejected.category, ErrorCategory::ResourceExhaustion);
+
+        release.send(()).unwrap();
+        let finished = first.wait_timeout(Duration::from_secs(10)).unwrap();
+        assert!(finished.unwrap().is_empty());
+    }
+
+    #[test]
+    fn collector_can_be_collected_again_after_the_cycle_ends() {
+        let (collector, entered, release) = gated();
+        release.send(()).unwrap();
+        let mut first = collect_async(&collector);
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(first.wait_timeout(Duration::from_secs(10)).unwrap().is_ok());
+
+        release.send(()).unwrap();
+        let mut again = collect_async(&collector);
+        assert!(again.wait_timeout(Duration::from_secs(10)).unwrap().is_ok());
     }
 }

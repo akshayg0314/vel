@@ -20,6 +20,7 @@
 
 pub mod config;
 pub mod core;
+pub mod executor;
 pub mod mapper;
 pub mod provider;
 pub mod source_collector;

@@ -8,22 +8,35 @@
 //! it walks the schema fields, reads each raw native value from the provider and applies the
 //! field's `conversion` block. It contains no source-specific logic.
 
-use std::collections::{hash_map::DefaultHasher, BTreeMap};
-use std::hash::{Hash, Hasher};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::error::CollectorError;
 use crate::provider::StateFieldBindingProvider;
 use crate::schema::RawEvidenceSchema;
 use crate::types::RawStateRecord;
 use regex::Regex;
 
+/// Field types a `RawEvidenceSchema` may declare. Integer types are range checked against their
+/// width; `number` is a floating-point value; `enum` and `string` accept any text (their values
+/// are constrained by `allowedValues` and `pattern`).
+pub const SUPPORTED_FIELD_TYPES: &[&str] = &[
+    "string", "enum", "bool", "number", "int8", "int16", "int32", "int64", "uint8", "uint16",
+    "uint32", "uint64",
+];
+
+/// Name of the field that identifies one raw message (`traceability.sourceMessageId`).
+const MESSAGE_ID_FIELD: &str = "message_id";
+
 /// Result of mapping one latched snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapOutcome {
     pub record: RawStateRecord,
-    /// Schema fields the provider did not supply in this cycle.
+    /// Schema fields the provider did not supply in this cycle. A missing `message_id` is listed
+    /// here, but it is not a violation because the mapper supplies one.
     pub absent_fields: Vec<String>,
     /// Subset of `absent_fields` declared `required: true` (each is also a schema violation).
+    /// Never contains `message_id`.
     pub absent_required_fields: Vec<String>,
     /// `field=native` pairs whose native value was not in `conversion.values`.
     pub unmapped_values: Vec<String>,
@@ -43,8 +56,22 @@ pub struct ConfigDrivenStateMapper {
 }
 
 impl ConfigDrivenStateMapper {
-    pub fn new(schema: RawEvidenceSchema) -> Self {
-        Self { schema }
+    /// Build the mapper for `schema`. A field whose `type` is not in [`SUPPORTED_FIELD_TYPES`]
+    /// is a `CONFIGURATION_ERROR`: it is rejected here, once, instead of silently passing
+    /// validation on every cycle.
+    pub fn new(schema: RawEvidenceSchema) -> Result<Self, CollectorError> {
+        for field in &schema.fields {
+            if !SUPPORTED_FIELD_TYPES.contains(&field.field_type.as_str()) {
+                return Err(CollectorError::configuration(format!(
+                    "schema '{}' field '{}' has unsupported type '{}' (supported: {})",
+                    schema.name,
+                    field.name,
+                    field.field_type,
+                    SUPPORTED_FIELD_TYPES.join(", ")
+                )));
+            }
+        }
+        Ok(Self { schema })
     }
 
     pub fn schema(&self) -> &RawEvidenceSchema {
@@ -55,10 +82,18 @@ impl ConfigDrivenStateMapper {
     /// (never replaced by a placeholder) and reported as a violation when it is required.
     /// Map and validate one latched provider snapshot. Records with violations are returned
     /// with `schema_violations` and the caller must drop them rather than emitting them.
+    ///
+    /// Message identity: `message_id` must be unique per raw message. When the provider supplies
+    /// it, that value is used unchanged. When it does not, `event_message_id` is used instead,
+    /// and this is decided before the required-field check, so a missing `message_id` is never a
+    /// violation. The caller owns the policy and passes an identifier that is unique per event
+    /// (never derived from the record contents, because two events can carry equal fields and
+    /// timestamps) and stable for the same event across retries.
     pub fn map_to_raw_record(
         &self,
         provider: &dyn StateFieldBindingProvider,
         timestamp: SystemTime,
+        event_message_id: &str,
     ) -> MapOutcome {
         let mut fields = BTreeMap::new();
         let mut absent_fields = Vec::new();
@@ -69,6 +104,10 @@ impl ConfigDrivenStateMapper {
         for field in &self.schema.fields {
             let Some(native) = provider.read_field(&field.name) else {
                 absent_fields.push(field.name.clone());
+                if field.name == MESSAGE_ID_FIELD {
+                    // Supplied below from the event identity; not a violation.
+                    continue;
+                }
                 if field.required {
                     absent_required_fields.push(field.name.clone());
                     schema_violations.push(SchemaViolation {
@@ -114,13 +153,8 @@ impl ConfigDrivenStateMapper {
             }
         }
 
-        if !fields.contains_key("message_id") {
-            let mut hasher = DefaultHasher::new();
-            fields.hash(&mut hasher);
-            fields.insert(
-                "message_id".to_string(),
-                format!("vel.synthetic.{:016x}", hasher.finish()),
-            );
+        if !fields.contains_key(MESSAGE_ID_FIELD) {
+            fields.insert(MESSAGE_ID_FIELD.to_string(), event_message_id.to_string());
         }
 
         let record_timestamp = fields
@@ -157,6 +191,26 @@ fn yaml_text(value: &serde_yaml::Value) -> Option<String> {
     }
 }
 
+/// Whether `text` is a valid value of the schema type `field_type`, including the range of the
+/// integer widths.
+fn value_fits_type(field_type: &str, text: &str) -> bool {
+    match field_type {
+        "string" | "enum" => true,
+        "bool" => matches!(text, "true" | "false"),
+        "number" => text.parse::<f64>().is_ok_and(f64::is_finite),
+        "int8" => text.parse::<i8>().is_ok(),
+        "int16" => text.parse::<i16>().is_ok(),
+        "int32" => text.parse::<i32>().is_ok(),
+        "int64" => text.parse::<i64>().is_ok(),
+        "uint8" => text.parse::<u8>().is_ok(),
+        "uint16" => text.parse::<u16>().is_ok(),
+        "uint32" => text.parse::<u32>().is_ok(),
+        "uint64" => text.parse::<u64>().is_ok(),
+        // Unsupported types are rejected by `ConfigDrivenStateMapper::new`; never pass here.
+        _ => false,
+    }
+}
+
 fn validate_field(
     name: &str,
     field_type: &str,
@@ -164,16 +218,7 @@ fn validate_field(
     converted: &str,
     field: &crate::schema::RawField,
 ) -> Option<SchemaViolation> {
-    let type_valid = match field_type {
-        "string" | "enum" => true,
-        "boolean" => matches!(native, "true" | "false") || matches!(converted, "true" | "false"),
-        "integer" => native.parse::<i64>().is_ok() || converted.parse::<i64>().is_ok(),
-        "uint64" | "uint32" | "uint16" | "uint8" => {
-            native.parse::<u64>().is_ok() || converted.parse::<u64>().is_ok()
-        }
-        "number" => native.parse::<f64>().is_ok() || converted.parse::<f64>().is_ok(),
-        _ => true,
-    };
+    let type_valid = value_fits_type(field_type, native) || value_fits_type(field_type, converted);
     if !type_valid {
         return Some(SchemaViolation {
             failure_category: "invalidType".to_string(),
@@ -350,7 +395,103 @@ spec:
 "#;
 
     fn mapper() -> ConfigDrivenStateMapper {
-        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(SCHEMA, "test").unwrap())
+        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(SCHEMA, "test").unwrap()).unwrap()
+    }
+
+    fn message_id_mapper() -> ConfigDrivenStateMapper {
+        let text = r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata: {name: id-schema, version: 1.0.0}
+spec:
+  additionalFields: reject
+  fields:
+    - {name: message_id, path: $.message_id, type: string, required: true}
+    - {name: source_id, path: $.source_id, type: string, required: true}
+    - {name: timestamp_ns, path: $.timestamp_ns, type: uint64, required: false}
+"#;
+        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(text, "test").unwrap()).unwrap()
+    }
+
+    fn typed_mapper(field_type: &str) -> Result<ConfigDrivenStateMapper, CollectorError> {
+        let text = format!(
+            r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata: {{name: typed-schema, version: 1.0.0}}
+spec:
+  additionalFields: reject
+  fields:
+    - {{name: value, path: $.value, type: {field_type}, required: true}}
+"#
+        );
+        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(&text, "test").unwrap())
+    }
+
+    fn violations_for(field_type: &str, value: &str) -> usize {
+        let provider = MapProvider::new(&[("value", value)]);
+        typed_mapper(field_type)
+            .unwrap()
+            .map_to_raw_record(&provider, SystemTime::now(), "evt-1")
+            .schema_violations
+            .len()
+    }
+
+    #[test]
+    fn every_type_used_by_the_schemas_is_supported() {
+        for field_type in [
+            "string", "enum", "bool", "number", "int32", "uint8", "uint32", "uint64",
+        ] {
+            assert!(typed_mapper(field_type).is_ok(), "{field_type}");
+        }
+    }
+
+    #[test]
+    fn unsupported_type_is_a_configuration_error() {
+        for field_type in ["boolean", "integer", "float128", "uint128"] {
+            let error = typed_mapper(field_type).err().expect(field_type);
+            assert_eq!(
+                error.category,
+                crate::types::ErrorCategory::ConfigurationError
+            );
+            assert!(error.message.contains(field_type));
+        }
+    }
+
+    #[test]
+    fn bool_accepts_only_true_and_false() {
+        assert_eq!(violations_for("bool", "true"), 0);
+        assert_eq!(violations_for("bool", "false"), 0);
+        assert_eq!(violations_for("bool", "1"), 1);
+        assert_eq!(violations_for("bool", "yes"), 1);
+    }
+
+    #[test]
+    fn signed_integers_are_checked_against_their_width() {
+        assert_eq!(violations_for("int32", "-2147483648"), 0);
+        assert_eq!(violations_for("int32", "2147483647"), 0);
+        assert_eq!(violations_for("int32", "2147483648"), 1);
+        assert_eq!(violations_for("int32", "1.5"), 1);
+        assert_eq!(violations_for("int8", "-129"), 1);
+    }
+
+    #[test]
+    fn unsigned_integers_are_checked_against_their_width() {
+        assert_eq!(violations_for("uint8", "255"), 0);
+        assert_eq!(violations_for("uint8", "256"), 1);
+        assert_eq!(violations_for("uint8", "-1"), 1);
+        assert_eq!(violations_for("uint32", "4294967295"), 0);
+        assert_eq!(violations_for("uint32", "4294967296"), 1);
+        assert_eq!(violations_for("uint64", "18446744073709551615"), 0);
+        assert_eq!(violations_for("uint64", "18446744073709551616"), 1);
+    }
+
+    #[test]
+    fn number_rejects_text_and_non_finite_values() {
+        assert_eq!(violations_for("number", "38.4"), 0);
+        assert_eq!(violations_for("number", "abc"), 1);
+        assert_eq!(violations_for("number", "NaN"), 1);
+        assert_eq!(violations_for("number", "inf"), 1);
     }
 
     fn categories(outcome: &MapOutcome) -> Vec<&str> {
@@ -365,7 +506,7 @@ spec:
     fn valid_snapshot_has_no_violations() {
         let provider =
             MapProvider::new(&[("source_id", "src-1"), ("level", "3"), ("mode", "auto")]);
-        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now());
+        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1");
         assert!(outcome.schema_violations.is_empty());
         assert_eq!(outcome.record.fields["level"], "3");
     }
@@ -373,7 +514,7 @@ spec:
     #[test]
     fn missing_required_field_is_a_violation() {
         let provider = MapProvider::new(&[("level", "3")]);
-        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now());
+        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1");
         assert_eq!(categories(&outcome), ["missingRequiredField"]);
         assert_eq!(outcome.absent_required_fields, ["source_id"]);
     }
@@ -382,7 +523,7 @@ spec:
     fn out_of_range_value_is_a_violation() {
         let provider = MapProvider::new(&[("source_id", "src-1"), ("level", "9")]);
         assert_eq!(
-            categories(&mapper().map_to_raw_record(&provider, SystemTime::now())),
+            categories(&mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1")),
             ["outOfRange"]
         );
     }
@@ -391,7 +532,7 @@ spec:
     fn wrong_type_is_a_violation() {
         let provider = MapProvider::new(&[("source_id", "src-1"), ("level", "high")]);
         assert_eq!(
-            categories(&mapper().map_to_raw_record(&provider, SystemTime::now())),
+            categories(&mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1")),
             ["invalidType"]
         );
     }
@@ -400,7 +541,7 @@ spec:
     fn value_outside_allowed_values_is_a_violation() {
         let provider = MapProvider::new(&[("source_id", "src-1"), ("mode", "off")]);
         assert_eq!(
-            categories(&mapper().map_to_raw_record(&provider, SystemTime::now())),
+            categories(&mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1")),
             ["notAllowedValue"]
         );
     }
@@ -409,7 +550,7 @@ spec:
     fn pattern_mismatch_is_a_violation() {
         let provider = MapProvider::new(&[("source_id", "other")]);
         assert_eq!(
-            categories(&mapper().map_to_raw_record(&provider, SystemTime::now())),
+            categories(&mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1")),
             ["patternMismatch"]
         );
     }
@@ -418,32 +559,58 @@ spec:
     fn additional_field_is_a_violation_when_rejected() {
         let provider = MapProvider::new(&[("source_id", "src-1"), ("extra", "x")]);
         assert_eq!(
-            categories(&mapper().map_to_raw_record(&provider, SystemTime::now())),
+            categories(&mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1")),
             ["additionalFieldPresent"]
         );
     }
 
     #[test]
-    fn synthetic_message_id_is_deterministic_for_equal_content() {
-        let provider = MapProvider::new(&[("source_id", "src-1"), ("level", "2")]);
-        let first = mapper().map_to_raw_record(&provider, SystemTime::now());
-        let second = mapper().map_to_raw_record(&provider, SystemTime::now());
+    fn missing_message_id_uses_the_event_id_and_is_not_a_violation() {
+        let mapper = message_id_mapper();
+        let provider = MapProvider::new(&[("source_id", "src-1")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-7");
+        assert!(outcome.schema_violations.is_empty());
+        assert_eq!(outcome.record.fields["message_id"], "evt-7");
+        assert!(outcome.absent_fields.contains(&"message_id".to_string()));
+        assert!(outcome.absent_required_fields.is_empty());
+    }
+
+    #[test]
+    fn equal_events_get_distinct_ids_and_a_retry_keeps_its_id() {
+        let mapper = message_id_mapper();
+        let provider = MapProvider::new(&[("source_id", "src-1"), ("timestamp_ns", "100")]);
+        let now = SystemTime::now();
+        let first = mapper.map_to_raw_record(&provider, now, "evt-1");
+        let second = mapper.map_to_raw_record(&provider, now, "evt-2");
+        let retry = mapper.map_to_raw_record(&provider, now, "evt-1");
         assert_eq!(
+            first.record.fields["source_id"],
+            second.record.fields["source_id"]
+        );
+        assert_ne!(
             first.record.fields["message_id"],
             second.record.fields["message_id"]
         );
-        let other = MapProvider::new(&[("source_id", "src-1"), ("level", "3")]);
-        let third = mapper().map_to_raw_record(&other, SystemTime::now());
-        assert_ne!(
+        assert_eq!(
             first.record.fields["message_id"],
-            third.record.fields["message_id"]
+            retry.record.fields["message_id"]
         );
+    }
+
+    #[test]
+    fn source_supplied_message_id_wins() {
+        let mapper = message_id_mapper();
+        let provider = MapProvider::new(&[("source_id", "src-1"), ("message_id", "from-source")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-7");
+        assert!(outcome.schema_violations.is_empty());
+        assert_eq!(outcome.record.fields["message_id"], "from-source");
+        assert!(!outcome.absent_fields.contains(&"message_id".to_string()));
     }
 
     #[test]
     fn record_timestamp_comes_from_timestamp_ns() {
         let provider = MapProvider::new(&[("source_id", "src-1"), ("timestamp_ns", "1500")]);
-        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now());
+        let outcome = mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1");
         assert_eq!(
             outcome.record.timestamp,
             UNIX_EPOCH + Duration::from_nanos(1500)

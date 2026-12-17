@@ -18,11 +18,12 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_yaml::Value;
 
+use crate::executor::{self, InFlight, PoolError};
 use crate::types::ErrorCategory;
 
 /// Callback a provider invokes (from any thread) when a new snapshot is pending.
@@ -79,6 +80,9 @@ pub trait StateFieldBindingProvider: Send {
 
 /// Most bytes a command source may write per cycle; more is `RESOURCE_EXHAUSTION`.
 pub const MAX_COMMAND_OUTPUT_BYTES: u64 = 1024 * 1024;
+
+/// Most bytes a file source may hold; a larger file is `RESOURCE_EXHAUSTION`.
+pub const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Time a command source may take per cycle unless `timeout_ms` says otherwise.
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_millis(5000);
@@ -153,20 +157,76 @@ impl GenericFieldBindings {
     }
 }
 
-fn read_file_with_timeout(path: &Path, timeout: Duration) -> Result<String, ProviderError> {
-    let path = path.to_path_buf();
-    let (sender, receiver) = mpsc::channel();
-    let thread_path = path.clone();
-    std::thread::spawn(move || {
-        let result = std::fs::read_to_string(&thread_path);
-        let _ = sender.send(result);
-    });
-    match receiver.recv_timeout(timeout) {
-        Ok(Ok(text)) => Ok(text),
-        Ok(Err(error)) => Err(ProviderError::new(
+/// Map a rejected submission to the collector error it stands for.
+fn pool_error(what: &str, error: PoolError) -> ProviderError {
+    match error {
+        PoolError::Saturated => ProviderError::new(
+            1007,
+            format!("{what} rejected: the blocking-read queue is full"),
+        ),
+        PoolError::Unavailable => ProviderError::new(
+            1999,
+            format!("{what} rejected: no blocking-read worker is running"),
+        ),
+    }
+}
+
+/// Read at most [`MAX_SOURCE_FILE_BYTES`] of `path` as UTF-8 text.
+fn read_bounded(path: &Path) -> Result<String, ProviderError> {
+    let unreadable = |e: std::io::Error| {
+        ProviderError::new(
             1002,
-            format!("cannot read source file '{}': {error}", path.display()),
-        )),
+            format!("cannot read source file '{}': {e}", path.display()),
+        )
+    };
+    let file = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_SOURCE_FILE_BYTES {
+        return Err(ProviderError::new(
+            1007,
+            format!(
+                "source file '{}' is larger than {MAX_SOURCE_FILE_BYTES} bytes",
+                path.display()
+            ),
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        ProviderError::new(
+            1005,
+            format!("source file '{}' is not UTF-8", path.display()),
+        )
+    })
+}
+
+/// Read a file on the shared I/O pool and wait at most `timeout` for it. The timeout does not
+/// cancel the read: a read stuck in the kernel keeps its worker and its path claim until it
+/// returns, and meanwhile further reads of that path fail fast with `TIMEOUT` instead of
+/// occupying more workers. A full queue fails with `RESOURCE_EXHAUSTION`.
+fn read_file_with_timeout(path: &Path, timeout: Duration) -> Result<String, ProviderError> {
+    static READS: OnceLock<InFlight<PathBuf>> = OnceLock::new();
+    let path = path.to_path_buf();
+    let Some(claim) = READS.get_or_init(InFlight::new).try_acquire(path.clone()) else {
+        return Err(ProviderError::new(
+            1004,
+            format!(
+                "an earlier read of source file '{}' has not returned yet",
+                path.display()
+            ),
+        ));
+    };
+    let (sender, receiver) = mpsc::channel();
+    let job_path = path.clone();
+    executor::io_pool()
+        .submit(move || {
+            let _claim = claim;
+            let _ = sender.send(read_bounded(&job_path));
+        })
+        .map_err(|e| pool_error(&format!("read of source file '{}'", path.display()), e))?;
+    match receiver.recv_timeout(timeout) {
+        Ok(result) => result,
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(ProviderError::new(
             1004,
             format!(
@@ -207,9 +267,10 @@ fn run_command(
         ));
     };
 
-    // Read on a separate thread so a full pipe never blocks the child while we wait for it.
+    // Read on a pool worker so a full pipe never blocks the child while we wait for it. The
+    // reader ends when the child exits or is killed, so it cannot stay blocked past `timeout`.
     let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
+    let submitted = executor::io_pool().submit(move || {
         let mut buffer = Vec::new();
         let result = stdout
             .take(MAX_COMMAND_OUTPUT_BYTES + 1)
@@ -217,6 +278,13 @@ fn run_command(
             .map(|_| buffer);
         let _ = sender.send(result);
     });
+    if let Err(error) = submitted {
+        kill_and_reap(&mut child);
+        return Err(pool_error(
+            &format!("output reader of command '{shown}'"),
+            error,
+        ));
+    }
 
     let deadline = Instant::now() + timeout;
     let mut status = None;
@@ -444,6 +512,37 @@ mod tests {
         let mut binding = GenericFieldBindings::with_source(source, Vec::new());
         binding.start().unwrap();
         assert_eq!(binding.begin_cycle().unwrap_err().code, 1004);
+    }
+
+    #[test]
+    fn oversized_file_is_resource_exhaustion() {
+        let content = "k: ".to_string() + &"x".repeat(MAX_SOURCE_FILE_BYTES as usize);
+        let path = temp_file("big.yaml", &content);
+        let mut binding = GenericFieldBindings::new(&path, Vec::new());
+        binding.start().unwrap();
+        assert_eq!(binding.begin_cycle().unwrap_err().code, 1007);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn path_with_unreturned_read_fails_fast() {
+        // A FIFO without a writer blocks the open() of the first read.
+        let path = std::env::temp_dir().join(format!("vel_provider_{}_fifo", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let made = Command::new("/usr/bin/mkfifo").arg(&path).status();
+        if !matches!(made, Ok(status) if status.success()) {
+            return;
+        }
+        let timeout = Duration::from_millis(100);
+        let first = read_file_with_timeout(&path, timeout).unwrap_err();
+        assert_eq!(first.code, 1004);
+        // The first read is still blocked: the second is refused without taking a worker.
+        let second = read_file_with_timeout(&path, timeout).unwrap_err();
+        assert_eq!(second.code, 1004);
+        assert!(second.message.contains("has not returned"));
+        // Unblock the stuck reader (it sees EOF) and clean up.
+        drop(std::fs::OpenOptions::new().write(true).open(&path));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
