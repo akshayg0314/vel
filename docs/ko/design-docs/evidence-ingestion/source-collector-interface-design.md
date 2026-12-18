@@ -54,8 +54,9 @@
 
 - **동기** 수집: 수집기는 소스 읽기가 완료된 직후 raw 상태 레코드를 반환합니다.
 - **비동기** 수집: 수집기는 Evidence Runtime이 폴링하여 준비된 raw 상태 레코드를 가져올 수 있는 `collection_handle`을 반환합니다.
-- **멱등성**: 동일한 `collection_trigger`와 `collection_window`로 반복 수집하면 결정적인 결과를 생성합니다.
+- **멱등성**: 동일한 `collection_trigger`와 `collection_window`로 반복 수집하면 결정적인 결과를 생성합니다. 유일한 예외는 합성 `message_id`이며, 이는 수집된 이벤트마다 고유합니다([소스 식별 및 타임스탬프](../configuration-contracts/input-interface-contract/source-identity-and-timestamp.md) Section 3.4 참조).
 - **타임아웃**: 소스 읽기가 구성된 타임아웃을 초과하면, 수집기는 타임아웃 진단을 반환하고 raw 상태 레코드는 반환하지 않습니다.
+- **제한된 실행**: 소스 읽기는 제한된 큐를 가진 공유 고정 크기 워커 풀에서 실행되며, 수집기는 요청마다 스레드를 시작하지 않습니다. 수집기는 한 번에 하나의 수집 주기만 실행합니다. 주기가 실행 중이거나 풀 큐가 가득 찬 상태에서 도착한 비동기 요청은 `RESOURCE_EXHAUSTION`으로 거부되며 raw 상태 레코드를 반환하지 않습니다. 소스 읽기는 크기도 제한됩니다. 내장 제네릭 file 및 command 바인딩은 주기당 최대 1 MiB만 허용하며, 이를 초과하는 페이로드는 `RESOURCE_EXHAUSTION`으로 보고됩니다. 파일 읽기, command 출력 읽기, 수집 주기는 각각 별도의 풀을 사용하므로 차단된 command가 파일 읽기 용량을 고갈시킬 수 없습니다. 타임아웃은 블로킹 읽기를 취소하지 않습니다. 이전 읽기가 아직 반환되지 않은 파일은 즉시 `TIMEOUT`으로 실패하고, 풀 큐가 가득 찬 상태의 읽기는 `RESOURCE_EXHAUSTION`으로 실패합니다. 소스 읽기 내부의 패닉은 격리됩니다. 주기는 `INTERNAL_ERROR`로 끝나고 수집기는 RUNNING에 머물지 않고 ERROR로 전이합니다.
 
 ### 3.5 설정 기반(config-driven) 상태 매핑 (공통 수집기 내부 구조)
 
@@ -201,7 +202,7 @@ health_status:
 | `TIMEOUT` | `1004` | 소스 읽기가 구성된 타임아웃을 초과. | 예 |
 | `SCHEMA_VIOLATION` | `1005` | 수집된 데이터가 예상된 `RawEvidenceSchema`에 부합하지 않음. | 예 |
 | `NORMALIZATION_ERROR` | `1006` | raw 소스 상태에서 evidence 레코드로의 매핑 실패. | 예 |
-| `RESOURCE_EXHAUSTION` | `1007` | 수집기가 메모리, 디스크 또는 기타 리소스를 소진함. | 예 |
+| `RESOURCE_EXHAUSTION` | `1007` | 수집기가 메모리, 디스크 또는 기타 리소스를 소진함. 입력 또는 워커 큐가 가득 찬 경우, 수집 주기가 이미 실행 중인 경우, 소스 페이로드가 크기 제한을 초과한 경우를 포함. | 예 |
 | `INTERNAL_ERROR` | `1999` | 예상치 못한 내부 오류. | 아니오 |
 
 ### 5.2 진단 출력

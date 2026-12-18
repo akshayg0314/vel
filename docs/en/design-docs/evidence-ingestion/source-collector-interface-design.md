@@ -54,8 +54,9 @@ Every collector produces the following output:
 
 - **Synchronous** collection: The collector returns raw state records immediately after the source read completes.
 - **Asynchronous** collection: The collector returns a `collection_handle` that the Evidence Runtime polls to retrieve raw state records when ready.
-- **Idempotency**: Repeated collection with the same `collection_trigger` and `collection_window` produces deterministic results.
+- **Idempotency**: Repeated collection with the same `collection_trigger` and `collection_window` produces deterministic results. The one exception is a synthetic `message_id`, which is unique per collected event (see [Source Identity and Timestamp](../configuration-contracts/input-interface-contract/source-identity-and-timestamp.md), Section 3.4).
 - **Timeout**: If the source read exceeds the configured timeout, the collector returns a timeout diagnostic and no raw state records.
+- **Bounded execution**: Source reads run on shared, fixed-size worker pools with bounded queues; a collector never starts a thread per request. A collector runs one collection cycle at a time. An asynchronous request that arrives while a cycle is running, or when the pool queue is full, is rejected with `RESOURCE_EXHAUSTION` and returns no raw state records. A source read is also bounded in size: the built-in generic file and command bindings accept at most 1 MiB per cycle, and a larger payload is reported as `RESOURCE_EXHAUSTION`. File reads, command-output reads and collection cycles use separate pools, so a blocked command cannot exhaust file-read capacity. A timeout does not cancel a blocking read: a file whose earlier read has not returned fails fast with `TIMEOUT`, and a read that finds its pool queue full fails with `RESOURCE_EXHAUSTION`. A panic inside a source read is contained: the cycle ends with `INTERNAL_ERROR` and the collector moves to ERROR instead of staying in RUNNING.
 
 ### 3.5 Config-Driven State Mapping (common collector internals)
 
@@ -203,7 +204,7 @@ Every collector uses a common error taxonomy, independent of source category:
 | `TIMEOUT` | `1004` | The source read exceeded the configured timeout. | Yes |
 | `SCHEMA_VIOLATION` | `1005` | Collected data does not conform to the expected `RawEvidenceSchema`. | Yes |
 | `NORMALIZATION_ERROR` | `1006` | Mapping from raw source state to evidence record failed. | Yes |
-| `RESOURCE_EXHAUSTION` | `1007` | Collector ran out of memory, disk, or other resources. | Yes |
+| `RESOURCE_EXHAUSTION` | `1007` | Collector ran out of memory, disk, or other resources, including a full input or worker queue, a collection cycle already in progress, or a source payload above the size limit. | Yes |
 | `INTERNAL_ERROR` | `1999` | Unexpected internal error. | No |
 
 ### 5.2 Diagnostic Output

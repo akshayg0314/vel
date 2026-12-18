@@ -1,0 +1,18 @@
+[package]
+name = "vel-collector"
+description = "VEL common source collector: SourceCollector trait, config-driven state mapper and field-binding provider interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+vel-common.workspace = true
+vel-plugin-abi.workspace = true
+serde.workspace = true
+serde_yaml.workspace = true
+tracing.workspace = true
+regex.workspace = true

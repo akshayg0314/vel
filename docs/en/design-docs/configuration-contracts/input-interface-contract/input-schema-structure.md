@@ -31,7 +31,7 @@ Each Input Interface Definition has:
 - **Field list** — each field with:
   - `name` — logical field name used in configuration references.
   - `path` — JSONPath (RFC 9535) to the field in the raw record.
-  - `type` — the data type (string, number, integer, uint64, boolean, enum, etc.).
+  - `type` — the data type (string, number, int32, uint64, bool, enum, etc.).
   - `required` — whether the field must be present.
   - Optional constraints: `range`, `allowedValues`, `pattern`, `minimum`, `maximum`.
   - Optional `conversion` — see Section 3.7 (common collector internals) of [source-collector-interface-design.md](../../evidence-ingestion/source-collector-interface-design.md#37-field-value-conversion-common-collector-internals). Used for fields whose raw values originate from an interface-specific, potentially open-ended value set (e.g. a native enum that may grow in future source releases): declares a `values` map from currently known raw labels to their evidence string form, plus an `unmappedValue` (default `"unknown"`) for values not yet in that map — an unrecognized raw value is surfaced as that canonical string rather than rejected or preserved verbatim. **Fields using `conversion` are declared `type: string`, not `type: enum`/`allowedValues`** — see Section 3.5 below for when to prefer one over the other.
@@ -61,12 +61,14 @@ The input contract supports the following field types:
 | Type | Description | Example |
 | --- | --- | --- |
 | `string` | UTF-8 text | `source_id` |
-| `uint64` / `uint32` / `uint8` | Unsigned integers | `timestamp_ns`, `device_state` |
-| `int64` / `int32` | Signed integers | signed metrics |
+| `uint64` / `uint32` / `uint16` / `uint8` | Unsigned integers | `timestamp_ns`, `device_state` |
+| `int64` / `int32` / `int16` / `int8` | Signed integers | signed metrics |
 | `number` | Floating point | latency in ms |
-| `boolean` | True/false | flags |
+| `bool` | True/false | flags |
 | `enum` | Restricted set of values | `device_state` allowed values |
 | `array` | List of values | multi-value metrics |
+
+The collector's `ConfigDrivenStateMapper` supports `string`, `enum`, `bool`, `number` and the integer types above. It checks every raw value against the width of its declared type (for example, `300` is not a valid `uint8`). A schema that declares any other type, such as `array`, is rejected with `CONFIGURATION_ERROR` when the collector is built, instead of passing validation unchecked. The same applies to a `pattern` that is not a valid regular expression and to a `minimum`, `maximum` or `range` limit that is not a number: they are rejected once at build time, not reported against every record.
 
 ### 3.6 Constraints
 
