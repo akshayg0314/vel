@@ -5,9 +5,10 @@
 //! Bounded execution of blocking work: a fixed-size [`WorkerPool`] with a bounded queue, and
 //! an [`InFlight`] registry that admits one job per key.
 //!
-//! The collector never creates a thread per request. Blocking source reads and asynchronous
-//! collection cycles are submitted to one of two process-wide pools, so the number of threads
-//! and queued jobs is bounded regardless of how many collectors or cycles exist.
+//! The collector never creates a thread per request. File reads, command-output reads and
+//! asynchronous collection cycles each have their own process-wide pool, so the number of
+//! threads and queued jobs is bounded regardless of how many collectors or cycles exist, and a
+//! source that blocks in one kind of work cannot use up the capacity of another.
 //!
 //! Policies:
 //!
@@ -26,10 +27,15 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-/// Workers that run blocking source reads (file reads and command output readers).
-pub const IO_POOL_WORKERS: usize = 4;
-/// Jobs that may wait for an I/O worker before submissions are rejected.
-pub const IO_POOL_QUEUE: usize = 16;
+/// Workers that run blocking file reads.
+pub const FILE_POOL_WORKERS: usize = 4;
+/// Jobs that may wait for a file-read worker before submissions are rejected.
+pub const FILE_POOL_QUEUE: usize = 16;
+/// Workers that read the output of command sources. Separate from the file-read workers, so
+/// blocked commands cannot exhaust file-read capacity.
+pub const COMMAND_POOL_WORKERS: usize = 4;
+/// Jobs that may wait for a command-output worker before submissions are rejected.
+pub const COMMAND_POOL_QUEUE: usize = 16;
 /// Workers that run asynchronous collection cycles, shared by all collectors.
 pub const COLLECT_POOL_WORKERS: usize = 4;
 /// Collection cycles that may wait for a worker before submissions are rejected.
@@ -97,10 +103,16 @@ impl WorkerPool {
     }
 }
 
-/// Pool for blocking source reads.
-pub fn io_pool() -> &'static WorkerPool {
+/// Pool for blocking file reads.
+pub fn file_pool() -> &'static WorkerPool {
     static POOL: OnceLock<WorkerPool> = OnceLock::new();
-    POOL.get_or_init(|| WorkerPool::new("vel-io", IO_POOL_WORKERS, IO_POOL_QUEUE))
+    POOL.get_or_init(|| WorkerPool::new("vel-file", FILE_POOL_WORKERS, FILE_POOL_QUEUE))
+}
+
+/// Pool for reading the output of command sources.
+pub fn command_pool() -> &'static WorkerPool {
+    static POOL: OnceLock<WorkerPool> = OnceLock::new();
+    POOL.get_or_init(|| WorkerPool::new("vel-command", COMMAND_POOL_WORKERS, COMMAND_POOL_QUEUE))
 }
 
 /// Pool for asynchronous collection cycles.
@@ -205,6 +217,13 @@ mod tests {
         })
         .unwrap();
         receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn file_command_and_collection_work_use_separate_pools() {
+        assert!(!std::ptr::eq(file_pool(), command_pool()));
+        assert!(!std::ptr::eq(file_pool(), collection_pool()));
+        assert!(!std::ptr::eq(command_pool(), collection_pool()));
     }
 
     #[test]

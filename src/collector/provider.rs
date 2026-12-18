@@ -201,7 +201,7 @@ fn read_bounded(path: &Path) -> Result<String, ProviderError> {
     })
 }
 
-/// Read a file on the shared I/O pool and wait at most `timeout` for it. The timeout does not
+/// Read a file on the file-read pool and wait at most `timeout` for it. The timeout does not
 /// cancel the read: a read stuck in the kernel keeps its worker and its path claim until it
 /// returns, and meanwhile further reads of that path fail fast with `TIMEOUT` instead of
 /// occupying more workers. A full queue fails with `RESOURCE_EXHAUSTION`.
@@ -219,10 +219,13 @@ fn read_file_with_timeout(path: &Path, timeout: Duration) -> Result<String, Prov
     };
     let (sender, receiver) = mpsc::channel();
     let job_path = path.clone();
-    executor::io_pool()
+    executor::file_pool()
         .submit(move || {
-            let _claim = claim;
-            let _ = sender.send(read_bounded(&job_path));
+            let result = read_bounded(&job_path);
+            // Release the path claim before the result is sent, so the next read of this path
+            // is not rejected while the earlier one has already finished.
+            drop(claim);
+            let _ = sender.send(result);
         })
         .map_err(|e| pool_error(&format!("read of source file '{}'", path.display()), e))?;
     match receiver.recv_timeout(timeout) {
@@ -267,10 +270,13 @@ fn run_command(
         ));
     };
 
-    // Read on a pool worker so a full pipe never blocks the child while we wait for it. The
-    // reader ends when the child exits or is killed, so it cannot stay blocked past `timeout`.
+    // Read on a command-pool worker (separate from the file-read pool) so a full pipe never
+    // blocks the child while we wait for it, and a command that blocks cannot use up file-read
+    // capacity. The reader ends when the child exits or is killed. If a descendant keeps the pipe
+    // open, the reader stays blocked, but it only occupies one command worker of a bounded pool,
+    // and a saturated pool fails fast with `RESOURCE_EXHAUSTION`.
     let (sender, receiver) = mpsc::channel();
-    let submitted = executor::io_pool().submit(move || {
+    let submitted = executor::command_pool().submit(move || {
         let mut buffer = Vec::new();
         let result = stdout
             .take(MAX_COMMAND_OUTPUT_BYTES + 1)

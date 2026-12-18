@@ -102,7 +102,11 @@ impl ConfigDrivenStateMapper {
         let mut schema_violations = Vec::new();
 
         for field in &self.schema.fields {
-            let Some(native) = provider.read_field(&field.name) else {
+            // An empty `message_id` identifies nothing, so it counts as missing.
+            let supplied = provider
+                .read_field(&field.name)
+                .filter(|value| !(field.name == MESSAGE_ID_FIELD && value.trim().is_empty()));
+            let Some(native) = supplied else {
                 absent_fields.push(field.name.clone());
                 if field.name == MESSAGE_ID_FIELD {
                     // Supplied below from the event identity; not a violation.
@@ -130,9 +134,7 @@ impl ConfigDrivenStateMapper {
                 None => native.clone(),
             };
 
-            if let Some(violation) =
-                validate_field(&field.name, &field.field_type, &native, &value, field)
-            {
+            if let Some(violation) = validate_field(&field.name, &field.field_type, &value, field) {
                 schema_violations.push(violation);
             }
             fields.insert(field.name.clone(), value);
@@ -153,8 +155,22 @@ impl ConfigDrivenStateMapper {
             }
         }
 
-        if !fields.contains_key(MESSAGE_ID_FIELD) {
-            fields.insert(MESSAGE_ID_FIELD.to_string(), event_message_id.to_string());
+        // The final `message_id` must be non-empty: a missing or empty one is replaced by the
+        // event identifier, and if that is empty too the record must not be emitted.
+        let message_id_usable = match fields.get(MESSAGE_ID_FIELD) {
+            Some(value) => !value.trim().is_empty(),
+            None => false,
+        };
+        if !message_id_usable {
+            if event_message_id.trim().is_empty() {
+                schema_violations.push(SchemaViolation {
+                    failure_category: "missingRequiredField".to_string(),
+                    field: Some(MESSAGE_ID_FIELD.to_string()),
+                    message: "message_id is empty and no event identifier was supplied".to_string(),
+                });
+            } else {
+                fields.insert(MESSAGE_ID_FIELD.to_string(), event_message_id.to_string());
+            }
         }
 
         let record_timestamp = fields
@@ -214,12 +230,11 @@ fn value_fits_type(field_type: &str, text: &str) -> bool {
 fn validate_field(
     name: &str,
     field_type: &str,
-    native: &str,
-    converted: &str,
+    value: &str,
     field: &crate::schema::RawField,
 ) -> Option<SchemaViolation> {
-    let type_valid = value_fits_type(field_type, native) || value_fits_type(field_type, converted);
-    if !type_valid {
+    // `value` is what is written to the record, so it is the value that must match the schema.
+    if !value_fits_type(field_type, value) {
         return Some(SchemaViolation {
             failure_category: "invalidType".to_string(),
             field: Some(name.to_string()),
@@ -233,7 +248,7 @@ fn validate_field(
             .iter()
             .filter_map(yaml_text)
             .collect::<Vec<_>>();
-        if !allowed.contains(&native.to_string()) && !allowed.contains(&converted.to_string()) {
+        if !allowed.contains(&value.to_string()) {
             return Some(SchemaViolation {
                 failure_category: "notAllowedValue".to_string(),
                 field: Some(name.to_string()),
@@ -242,10 +257,7 @@ fn validate_field(
         }
     }
 
-    let numeric = native
-        .parse::<f64>()
-        .ok()
-        .or_else(|| converted.parse::<f64>().ok());
+    let numeric = value.parse::<f64>().ok();
     if let Some(range) = &field.range {
         if let (Some(n), Some(min)) = (
             numeric,
@@ -315,7 +327,7 @@ fn validate_field(
 
     if let Some(pattern) = &field.pattern {
         match Regex::new(pattern) {
-            Ok(regex) if !regex.is_match(converted) => {
+            Ok(regex) if !regex.is_match(value) => {
                 return Some(SchemaViolation {
                     failure_category: "patternMismatch".to_string(),
                     field: Some(name.to_string()),
@@ -605,6 +617,77 @@ spec:
         assert!(outcome.schema_violations.is_empty());
         assert_eq!(outcome.record.fields["message_id"], "from-source");
         assert!(!outcome.absent_fields.contains(&"message_id".to_string()));
+    }
+
+    #[test]
+    fn empty_message_id_is_treated_as_missing() {
+        let mapper = message_id_mapper();
+        for empty in ["", "  "] {
+            let provider = MapProvider::new(&[("source_id", "src-1"), ("message_id", empty)]);
+            let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-7");
+            assert!(outcome.schema_violations.is_empty());
+            assert_eq!(outcome.record.fields["message_id"], "evt-7");
+            assert!(outcome.absent_fields.contains(&"message_id".to_string()));
+        }
+    }
+
+    #[test]
+    fn empty_message_id_and_empty_event_id_is_a_violation() {
+        let mapper = message_id_mapper();
+        let provider = MapProvider::new(&[("source_id", "src-1"), ("message_id", "")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "");
+        assert_eq!(categories(&outcome), vec!["missingRequiredField"]);
+        assert_eq!(
+            outcome.schema_violations[0].field.as_deref(),
+            Some("message_id")
+        );
+        assert!(!outcome.record.fields.contains_key("message_id"));
+    }
+
+    fn converted_mapper(values: &str) -> ConfigDrivenStateMapper {
+        let text = format!(
+            r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata: {{name: converted-schema, version: 1.0.0}}
+spec:
+  additionalFields: reject
+  fields:
+    - name: level
+      path: $.level
+      type: uint8
+      required: true
+      conversion:
+        operation: enumMap
+        sourceValueKind: enum
+        values: {values}
+        unmappedValue: unknown
+"#
+        );
+        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(&text, "test").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_converted_value_must_match_the_schema_type() {
+        // The native value "7" is a valid uint8 but the record carries "high", which is not.
+        let mapper = converted_mapper("{\"7\": high}");
+        let provider = MapProvider::new(&[("level", "7")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-1");
+        assert_eq!(categories(&outcome), vec!["invalidType"]);
+
+        // Unmapped values become "unknown", which is not a uint8 either.
+        let provider = MapProvider::new(&[("level", "9")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-1");
+        assert_eq!(categories(&outcome), vec!["invalidType"]);
+    }
+
+    #[test]
+    fn a_native_value_that_does_not_fit_is_accepted_when_its_conversion_does() {
+        let mapper = converted_mapper("{kHigh: \"3\"}");
+        let provider = MapProvider::new(&[("level", "kHigh")]);
+        let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-1");
+        assert!(outcome.schema_violations.is_empty());
+        assert_eq!(outcome.record.fields["level"], "3");
     }
 
     #[test]

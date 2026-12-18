@@ -267,7 +267,6 @@ where
     let worker_sender = sender.clone();
     let target = Arc::clone(collector);
     let submitted = executor::collection_pool().submit(move || {
-        let _claim = claim;
         let result = match target.lock() {
             Ok(mut collector) => collector.collect(),
             Err(_) => Err(CollectorError::new(
@@ -275,6 +274,9 @@ where
                 "collector state poisoned by an earlier panic",
             )),
         };
+        // Release the claim before the result is sent, so a caller that receives the result can
+        // start the next cycle at once instead of being rejected as "in progress".
+        drop(claim);
         let _ = worker_sender.send(result);
     });
     if let Err(error) = submitted {
