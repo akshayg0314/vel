@@ -39,7 +39,8 @@ impl Default for RetryPolicy {
 impl RetryPolicy {
     /// Delay before retry number `attempt` (1-based): base, 2 x base, 4 x base, ...
     pub fn delay(&self, attempt: u32) -> Duration {
-        self.base_delay * 2u32.saturating_pow(attempt.saturating_sub(1))
+        self.base_delay
+            .saturating_mul(2u32.saturating_pow(attempt.saturating_sub(1)))
     }
 }
 
@@ -331,6 +332,8 @@ impl CollectorCore {
     }
 
     /// Report a transient failure that is about to be retried, then wait the backoff delay.
+    /// The wait blocks the calling thread (a collection pool worker when called through
+    /// `collect_async`), so it counts against the pool's bounded capacity.
     pub fn note_retry(&mut self, error: &CollectorError, attempt: u32, stage: &str) {
         let delay = self.cfg.retry.delay(attempt);
         let mut diagnostic = self.diagnostic_from_error(error, Severity::Warning, attempt);
@@ -451,5 +454,27 @@ impl CollectorCore {
         while self.diagnostics.len() > MAX_RETAINED_DIAGNOSTICS {
             self.diagnostics.pop_front();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_doubles_and_never_overflows() {
+        let policy = RetryPolicy {
+            max_retries: u32::MAX,
+            base_delay: Duration::from_millis(200),
+        };
+        assert_eq!(policy.delay(1), Duration::from_millis(200));
+        assert_eq!(policy.delay(2), Duration::from_millis(400));
+        assert_eq!(policy.delay(3), Duration::from_millis(800));
+
+        let huge = RetryPolicy {
+            max_retries: u32::MAX,
+            base_delay: Duration::from_secs(u64::MAX / 2),
+        };
+        assert_eq!(huge.delay(40), Duration::MAX);
     }
 }

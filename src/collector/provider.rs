@@ -84,7 +84,7 @@ pub const MAX_COMMAND_OUTPUT_BYTES: u64 = 1024 * 1024;
 /// Most bytes a file source may hold; a larger file is `RESOURCE_EXHAUSTION`.
 pub const MAX_SOURCE_FILE_BYTES: u64 = 1024 * 1024;
 
-/// Time a command source may take per cycle unless `timeout_ms` says otherwise.
+/// Time a file or command source may take per cycle unless `spec.readTimeoutMs` says otherwise.
 pub const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_millis(5000);
 
 /// Where a [`GenericFieldBindings`] reads its values from.

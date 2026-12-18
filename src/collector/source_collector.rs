@@ -75,14 +75,19 @@ pub trait SourceCollector {
 
     /// One collection cycle: ACTIVE -> RUNNING -> ACTIVE. Transient source errors are retried
     /// with exponential backoff; permanent errors move the collector to ERROR. When a
-    /// `collection_window` is set, records stamped outside it are discarded.
+    /// `collection_window` is set, records stamped outside it are discarded. A panic in
+    /// `read_records` is contained and treated as an `INTERNAL_ERROR`, so it can neither leave
+    /// the collector in RUNNING nor poison the mutex that callers wrap it in.
     fn collect(&mut self) -> Result<Vec<RawStateRecord>> {
         self.core_mut().begin_collection()?;
         let started = Instant::now();
         let timestamp = SystemTime::now();
         let mut retries = 0u32;
         let outcome = loop {
-            match self.read_records() {
+            let read =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read_records()))
+                    .unwrap_or_else(|_| Err(CollectorError::internal("read_records panicked")));
+            match read {
                 Ok(records) => break Ok(records),
                 Err(error) => {
                     if error.category.is_transient()
@@ -351,6 +356,40 @@ mod tests {
         release.send(()).unwrap();
         let finished = first.wait_timeout(Duration::from_secs(10)).unwrap();
         assert!(finished.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_panic_in_read_records_moves_the_collector_to_error_without_poisoning_it() {
+        struct Panicking(CollectorCore);
+        impl SourceCollector for Panicking {
+            fn core(&self) -> &CollectorCore {
+                &self.0
+            }
+            fn core_mut(&mut self) -> &mut CollectorCore {
+                &mut self.0
+            }
+            fn read_records(&mut self) -> Result<Vec<RawStateRecord>> {
+                panic!("source plugin bug");
+            }
+        }
+
+        let mut collector = Panicking(CollectorCore::new(CollectorCoreConfig::new(
+            "panicking-collector",
+            "test-source",
+            CollectionTrigger::OnDemand,
+        )));
+        collector.activate().unwrap();
+        let collector = Arc::new(Mutex::new(collector));
+
+        let mut handle = collect_async(&collector);
+        let error = handle
+            .wait_timeout(Duration::from_secs(10))
+            .expect("the cycle ends")
+            .unwrap_err();
+        assert_eq!(error.category, ErrorCategory::InternalError);
+
+        let guard = collector.lock().expect("the mutex is not poisoned");
+        assert_eq!(guard.state(), CollectorLifecycleState::Error);
     }
 
     #[test]

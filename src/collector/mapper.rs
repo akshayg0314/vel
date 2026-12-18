@@ -51,15 +51,34 @@ pub struct SchemaViolation {
     pub message: String,
 }
 
+/// One numeric limit of a field (`range.minimum`, `range.maximum`, `minimum` or `maximum`).
+struct Bound {
+    limit: f64,
+    is_upper: bool,
+    /// Text used in the violation message, e.g. `range minimum`.
+    label: &'static str,
+}
+
+/// Validation rules of one schema field, prepared once by [`ConfigDrivenStateMapper::new`] so
+/// that no regular expression is compiled and no bound is parsed per cycle.
+struct FieldRules {
+    pattern: Option<Regex>,
+    bounds: Vec<Bound>,
+}
+
 pub struct ConfigDrivenStateMapper {
     schema: RawEvidenceSchema,
+    /// One entry per `schema.fields` element, in the same order.
+    rules: Vec<FieldRules>,
 }
 
 impl ConfigDrivenStateMapper {
-    /// Build the mapper for `schema`. A field whose `type` is not in [`SUPPORTED_FIELD_TYPES`]
-    /// is a `CONFIGURATION_ERROR`: it is rejected here, once, instead of silently passing
-    /// validation on every cycle.
+    /// Build the mapper for `schema`. Everything that can be wrong in the schema itself is a
+    /// `CONFIGURATION_ERROR` and is rejected here, once, instead of being reported against
+    /// every record: a `type` that is not in [`SUPPORTED_FIELD_TYPES`], a `pattern` that is not
+    /// a valid regular expression, and a range or limit that is not a number.
     pub fn new(schema: RawEvidenceSchema) -> Result<Self, CollectorError> {
+        let mut rules = Vec::with_capacity(schema.fields.len());
         for field in &schema.fields {
             if !SUPPORTED_FIELD_TYPES.contains(&field.field_type.as_str()) {
                 return Err(CollectorError::configuration(format!(
@@ -70,18 +89,19 @@ impl ConfigDrivenStateMapper {
                     SUPPORTED_FIELD_TYPES.join(", ")
                 )));
             }
+            rules.push(compile_rules(&schema.name, field)?);
         }
-        Ok(Self { schema })
+        Ok(Self { schema, rules })
     }
 
     pub fn schema(&self) -> &RawEvidenceSchema {
         &self.schema
     }
 
-    /// `map_to_raw_record`: a field the provider cannot supply is left out of the record
-    /// (never replaced by a placeholder) and reported as a violation when it is required.
-    /// Map and validate one latched provider snapshot. Records with violations are returned
-    /// with `schema_violations` and the caller must drop them rather than emitting them.
+    /// `map_to_raw_record`: map and validate one latched provider snapshot. A field the
+    /// provider cannot supply is left out of the record (never replaced by a placeholder) and
+    /// reported as a violation when it is required. Records with violations are returned with
+    /// `schema_violations` and the caller must drop them rather than emitting them.
     ///
     /// Message identity: `message_id` must be unique per raw message. When the provider supplies
     /// it, that value is used unchanged. When it does not, `event_message_id` is used instead,
@@ -101,7 +121,7 @@ impl ConfigDrivenStateMapper {
         let mut unmapped_values = Vec::new();
         let mut schema_violations = Vec::new();
 
-        for field in &self.schema.fields {
+        for (field, rules) in self.schema.fields.iter().zip(&self.rules) {
             // An empty `message_id` identifies nothing, so it counts as missing.
             let supplied = provider
                 .read_field(&field.name)
@@ -134,7 +154,7 @@ impl ConfigDrivenStateMapper {
                 None => native.clone(),
             };
 
-            if let Some(violation) = validate_field(&field.name, &field.field_type, &value, field) {
+            if let Some(violation) = validate_field(field, rules, &value) {
                 schema_violations.push(violation);
             }
             fields.insert(field.name.clone(), value);
@@ -227,121 +247,132 @@ fn value_fits_type(field_type: &str, text: &str) -> bool {
     }
 }
 
-fn validate_field(
-    name: &str,
-    field_type: &str,
-    value: &str,
+/// Parse one optional limit of `field`. A limit that is present but not a number is a
+/// `CONFIGURATION_ERROR`: ignoring it would silently disable the check.
+fn parse_bound(
+    schema_name: &str,
+    field_name: &str,
+    value: Option<&serde_yaml::Value>,
+    is_upper: bool,
+    label: &'static str,
+) -> Result<Option<Bound>, CollectorError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match yaml_text(value).and_then(|text| text.parse::<f64>().ok()) {
+        Some(limit) if limit.is_finite() => Ok(Some(Bound {
+            limit,
+            is_upper,
+            label,
+        })),
+        _ => Err(CollectorError::configuration(format!(
+            "schema '{schema_name}' field '{field_name}' has a {label} that is not a number"
+        ))),
+    }
+}
+
+/// Compile the pattern and parse the limits of `field` (see [`ConfigDrivenStateMapper::new`]).
+fn compile_rules(
+    schema_name: &str,
     field: &crate::schema::RawField,
+) -> Result<FieldRules, CollectorError> {
+    let pattern = match &field.pattern {
+        Some(pattern) => Some(Regex::new(pattern).map_err(|e| {
+            CollectorError::configuration(format!(
+                "schema '{schema_name}' field '{}' has an invalid pattern: {e}",
+                field.name
+            ))
+        })?),
+        None => None,
+    };
+    let range_min = field.range.as_ref().and_then(|r| r.minimum.as_ref());
+    let range_max = field.range.as_ref().and_then(|r| r.maximum.as_ref());
+    let bounds = [
+        parse_bound(schema_name, &field.name, range_min, false, "range minimum")?,
+        parse_bound(schema_name, &field.name, range_max, true, "range maximum")?,
+        parse_bound(
+            schema_name,
+            &field.name,
+            field.minimum.as_ref(),
+            false,
+            "minimum",
+        )?,
+        parse_bound(
+            schema_name,
+            &field.name,
+            field.maximum.as_ref(),
+            true,
+            "maximum",
+        )?,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok(FieldRules { pattern, bounds })
+}
+
+fn violation(category: &str, field: &str, message: String) -> Option<SchemaViolation> {
+    Some(SchemaViolation {
+        failure_category: category.to_string(),
+        field: Some(field.to_string()),
+        message,
+    })
+}
+
+/// Validate `value`, which is what is written to the record, against the schema `field`.
+fn validate_field(
+    field: &crate::schema::RawField,
+    rules: &FieldRules,
+    value: &str,
 ) -> Option<SchemaViolation> {
-    // `value` is what is written to the record, so it is the value that must match the schema.
-    if !value_fits_type(field_type, value) {
-        return Some(SchemaViolation {
-            failure_category: "invalidType".to_string(),
-            field: Some(name.to_string()),
-            message: format!("field '{}' does not have type '{}'", name, field_type),
-        });
+    let name = field.name.as_str();
+    if !value_fits_type(&field.field_type, value) {
+        return violation(
+            "invalidType",
+            name,
+            format!("field '{}' does not have type '{}'", name, field.field_type),
+        );
     }
 
-    if !field.allowed_values.is_empty() {
-        let allowed = field
+    if !field.allowed_values.is_empty()
+        && !field
             .allowed_values
             .iter()
             .filter_map(yaml_text)
-            .collect::<Vec<_>>();
-        if !allowed.contains(&value.to_string()) {
-            return Some(SchemaViolation {
-                failure_category: "notAllowedValue".to_string(),
-                field: Some(name.to_string()),
-                message: format!("field '{}' value is not in allowedValues", name),
-            });
+            .any(|allowed| allowed == value)
+    {
+        return violation(
+            "notAllowedValue",
+            name,
+            format!("field '{}' value is not in allowedValues", name),
+        );
+    }
+
+    if let Ok(number) = value.parse::<f64>() {
+        for bound in &rules.bounds {
+            let out_of_range = if bound.is_upper {
+                number > bound.limit
+            } else {
+                number < bound.limit
+            };
+            if out_of_range {
+                let side = if bound.is_upper { "above" } else { "below" };
+                return violation(
+                    "outOfRange",
+                    name,
+                    format!("field '{}' is {side} {}", name, bound.label),
+                );
+            }
         }
     }
 
-    let numeric = value.parse::<f64>().ok();
-    if let Some(range) = &field.range {
-        if let (Some(n), Some(min)) = (
-            numeric,
-            range
-                .minimum
-                .as_ref()
-                .and_then(yaml_text)
-                .and_then(|s| s.parse::<f64>().ok()),
-        ) {
-            if n < min {
-                return Some(SchemaViolation {
-                    failure_category: "outOfRange".to_string(),
-                    field: Some(name.to_string()),
-                    message: format!("field '{}' is below range minimum", name),
-                });
-            }
-        }
-        if let (Some(n), Some(max)) = (
-            numeric,
-            range
-                .maximum
-                .as_ref()
-                .and_then(yaml_text)
-                .and_then(|s| s.parse::<f64>().ok()),
-        ) {
-            if n > max {
-                return Some(SchemaViolation {
-                    failure_category: "outOfRange".to_string(),
-                    field: Some(name.to_string()),
-                    message: format!("field '{}' is above range maximum", name),
-                });
-            }
-        }
-    }
-    if let (Some(n), Some(min)) = (
-        numeric,
-        field
-            .minimum
-            .as_ref()
-            .and_then(yaml_text)
-            .and_then(|s| s.parse::<f64>().ok()),
-    ) {
-        if n < min {
-            return Some(SchemaViolation {
-                failure_category: "outOfRange".to_string(),
-                field: Some(name.to_string()),
-                message: format!("field '{}' is below minimum", name),
-            });
-        }
-    }
-    if let (Some(n), Some(max)) = (
-        numeric,
-        field
-            .maximum
-            .as_ref()
-            .and_then(yaml_text)
-            .and_then(|s| s.parse::<f64>().ok()),
-    ) {
-        if n > max {
-            return Some(SchemaViolation {
-                failure_category: "outOfRange".to_string(),
-                field: Some(name.to_string()),
-                message: format!("field '{}' is above maximum", name),
-            });
-        }
-    }
-
-    if let Some(pattern) = &field.pattern {
-        match Regex::new(pattern) {
-            Ok(regex) if !regex.is_match(value) => {
-                return Some(SchemaViolation {
-                    failure_category: "patternMismatch".to_string(),
-                    field: Some(name.to_string()),
-                    message: format!("field '{}' does not match pattern", name),
-                })
-            }
-            Err(_) => {
-                return Some(SchemaViolation {
-                    failure_category: "invalidType".to_string(),
-                    field: Some(name.to_string()),
-                    message: format!("field '{}' has an invalid pattern", name),
-                })
-            }
-            Ok(_) => {}
+    if let Some(regex) = &rules.pattern {
+        if !regex.is_match(value) {
+            return violation(
+                "patternMismatch",
+                name,
+                format!("field '{}' does not match pattern", name),
+            );
         }
     }
     None
@@ -456,6 +487,69 @@ spec:
         ] {
             assert!(typed_mapper(field_type).is_ok(), "{field_type}");
         }
+    }
+
+    fn mapper_with(attributes: &str) -> Result<ConfigDrivenStateMapper, CollectorError> {
+        let text = format!(
+            r#"
+apiVersion: score.dev/v1alpha1
+kind: RawEvidenceSchema
+metadata: {{name: rules-schema, version: 1.0.0}}
+spec:
+  additionalFields: reject
+  fields:
+    - {{name: value, path: $.value, type: string, required: true, {attributes}}}
+"#
+        );
+        ConfigDrivenStateMapper::new(RawEvidenceSchema::parse(&text, "test").unwrap())
+    }
+
+    #[test]
+    fn an_invalid_pattern_is_a_configuration_error_when_the_mapper_is_built() {
+        let error = mapper_with("pattern: \"([\"")
+            .err()
+            .expect("must be rejected");
+        assert_eq!(
+            error.category,
+            crate::types::ErrorCategory::ConfigurationError
+        );
+        assert!(error.message.contains("invalid pattern"), "{error}");
+    }
+
+    #[test]
+    fn a_limit_that_is_not_a_number_is_a_configuration_error() {
+        for attributes in [
+            "minimum: abc",
+            "maximum: \"\"",
+            "range: {minimum: low}",
+            "range: {maximum: [1]}",
+        ] {
+            let error = mapper_with(attributes).err().expect(attributes);
+            assert_eq!(
+                error.category,
+                crate::types::ErrorCategory::ConfigurationError,
+                "{attributes}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_limit_is_enforced() {
+        let mapper =
+            mapper_with("minimum: 2, maximum: 8, range: {minimum: 3, maximum: 7}").unwrap();
+        let check = |value: &str| {
+            let provider = MapProvider::new(&[("value", value)]);
+            let outcome = mapper.map_to_raw_record(&provider, SystemTime::now(), "evt-1");
+            categories(&outcome)
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(check("5").is_empty());
+        assert_eq!(check("2"), vec!["outOfRange"]);
+        assert_eq!(check("8"), vec!["outOfRange"]);
+        assert_eq!(check("1"), vec!["outOfRange"]);
+        assert_eq!(check("9"), vec!["outOfRange"]);
     }
 
     #[test]

@@ -68,7 +68,7 @@ VEL 아키텍처에서 입력 계약은 구성 기반입니다. 각 소스(런�
 | `enum` | 제한된 값 집합 | `device_state` 허용 값 |
 | `array` | 값 목록 | 다중 값 메트릭 |
 
-수집기의 `ConfigDrivenStateMapper`는 `string`, `enum`, `bool`, `number` 및 위의 정수 유형을 지원합니다. 모든 raw 값은 선언된 유형의 폭에 대해 검사됩니다(예: `300`은 유효한 `uint8`이 아닙니다). 그 외의 유형(예: `array`)을 선언한 스키마는 검증을 검사 없이 통과하지 않고, 수집기를 생성할 때 `CONFIGURATION_ERROR`로 거부됩니다.
+수집기의 `ConfigDrivenStateMapper`는 `string`, `enum`, `bool`, `number` 및 위의 정수 유형을 지원합니다. 모든 raw 값은 선언된 유형의 폭에 대해 검사됩니다(예: `300`은 유효한 `uint8`이 아닙니다). 그 외의 유형(예: `array`)을 선언한 스키마는 검증을 검사 없이 통과하지 않고, 수집기를 생성할 때 `CONFIGURATION_ERROR`로 거부됩니다. 유효한 정규식이 아닌 `pattern`과 숫자가 아닌 `minimum`, `maximum`, `range` 한계값도 마찬가지로, 레코드마다 보고되지 않고 생성 시점에 한 번 거부됩니다.
 
 ### 3.6 제약 조건
 

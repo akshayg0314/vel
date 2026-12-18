@@ -196,6 +196,17 @@ impl CollectorConfig {
                 )));
             }
         }
+        if config
+            .spec
+            .resource_limits
+            .as_ref()
+            .and_then(|limits| limits.input_queue_depth)
+            == Some(0)
+        {
+            return Err(CollectorError::configuration(format!(
+                "'{origin}': resourceLimits.inputQueueDepth must be greater than 0"
+            )));
+        }
         if config.spec.read_timeout_ms == Some(0) {
             return Err(CollectorError::configuration(format!(
                 "'{origin}': readTimeoutMs must be greater than 0"
@@ -269,6 +280,8 @@ mod tests {
     fn rejects_zero_values() {
         for extra in [
             "  readTimeoutMs: 0\n",
+            "  resourceLimits: {inputQueueDepth: 0}\n",
+            "  resourceLimits: {maximumMessageRate: 0}\n",
             "  diagnosticRateLimit: {maxPerWindow: 0}\n",
             "  diagnosticRateLimit: {windowSeconds: 0}\n",
         ] {

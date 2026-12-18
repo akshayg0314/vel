@@ -66,6 +66,7 @@ impl WorkerPool {
         let receiver: Arc<Mutex<Receiver<Job>>> = Arc::new(Mutex::new(receiver));
         for index in 0..workers {
             let receiver = Arc::clone(&receiver);
+            let pool_name = name.to_string();
             let spawned = thread::Builder::new()
                 .name(format!("{name}-{index}"))
                 .spawn(move || loop {
@@ -74,9 +75,17 @@ impl WorkerPool {
                         Err(_) => return,
                     };
                     match job {
-                        // A panicking job must not take the worker down with it.
+                        // A panicking job must not take the worker down with it, but it must not
+                        // vanish silently either.
                         Ok(job) => {
-                            let _ = catch_unwind(AssertUnwindSafe(job));
+                            if catch_unwind(AssertUnwindSafe(job)).is_err() {
+                                tracing::error!(
+                                    stage = "EXECUTOR",
+                                    event = "job_panicked",
+                                    pool = pool_name,
+                                    "a job panicked; the worker keeps running"
+                                );
+                            }
                         }
                         Err(_) => return,
                     }

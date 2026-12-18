@@ -68,7 +68,7 @@ The input contract supports the following field types:
 | `enum` | Restricted set of values | `device_state` allowed values |
 | `array` | List of values | multi-value metrics |
 
-The collector's `ConfigDrivenStateMapper` supports `string`, `enum`, `bool`, `number` and the integer types above. It checks every raw value against the width of its declared type (for example, `300` is not a valid `uint8`). A schema that declares any other type, such as `array`, is rejected with `CONFIGURATION_ERROR` when the collector is built, instead of passing validation unchecked.
+The collector's `ConfigDrivenStateMapper` supports `string`, `enum`, `bool`, `number` and the integer types above. It checks every raw value against the width of its declared type (for example, `300` is not a valid `uint8`). A schema that declares any other type, such as `array`, is rejected with `CONFIGURATION_ERROR` when the collector is built, instead of passing validation unchecked. The same applies to a `pattern` that is not a valid regular expression and to a `minimum`, `maximum` or `range` limit that is not a number: they are rejected once at build time, not reported against every record.
 
 ### 3.6 Constraints
 
