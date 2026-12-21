@@ -37,7 +37,7 @@
 | `collector_id` | `string` | 예 | 수집기 인스턴스의 고유 식별자 (수집기 YAML의 `collector_id`와 일치). |
 | `source_ref` | `string` | 예 | 수집 대상 소스에 대한 참조 (예: `score.lifecycle`, `vendor-a.npu`, `hardware.sensor-0`). |
 | `collection_trigger` | `enum` | 예 | 다음 중 하나: `periodic`, `event`, `on_demand`. |
-| `collection_window` | `object` | 아니오 | 경계가 있는 수집을 위한 선택적 시간 창(`start`, `end`). |
+| `collection_window` | `object` | 아니오 | 경계가 있는 수집을 위한 선택적 시간 창(`start`, `end`). 각 레코드의 수집 시간을 제한하며 소스의 `timestamp_ns`는 제한하지 않습니다. |
 | `parameters` | `object` | 아니오 | 소스별 수집 매개변수 (예: 필터 기준). |
 
 ### 3.3 출력 계약

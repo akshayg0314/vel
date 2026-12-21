@@ -75,7 +75,7 @@ pub trait SourceCollector {
 
     /// One collection cycle: ACTIVE -> RUNNING -> ACTIVE. Transient source errors are retried
     /// with exponential backoff; permanent errors move the collector to ERROR. When a
-    /// `collection_window` is set, records stamped outside it are discarded. A panic in
+    /// `collection_window` is set, records whose collection time is outside it are discarded. A panic in
     /// `read_records` is contained and treated as an `INTERNAL_ERROR`, so it can neither leave
     /// the collector in RUNNING nor poison the mutex that callers wrap it in.
     fn collect(&mut self) -> Result<Vec<RawStateRecord>> {

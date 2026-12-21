@@ -9,7 +9,7 @@
 //! field's `conversion` block. It contains no source-specific logic.
 
 use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use crate::error::CollectorError;
 use crate::provider::StateFieldBindingProvider;
@@ -109,6 +109,13 @@ impl ConfigDrivenStateMapper {
     /// violation. The caller owns the policy and passes an identifier that is unique per event
     /// (never derived from the record contents, because two events can carry equal fields and
     /// timestamps) and stable for the same event across retries.
+    ///
+    /// Time: the observation time is the source's `timestamp_ns` field. It is kept in
+    /// `fields` exactly as supplied, in the source's own clock domain (wall-clock or
+    /// monotonic), and is never converted, rewritten or invented here. `timestamp` is the time
+    /// the collector took the record (wall clock). It becomes `RawStateRecord::timestamp`, which
+    /// the `collection_window` filter compares, so it is valid for every source regardless of its
+    /// clock domain.
     pub fn map_to_raw_record(
         &self,
         provider: &dyn StateFieldBindingProvider,
@@ -193,22 +200,12 @@ impl ConfigDrivenStateMapper {
             }
         }
 
-        let record_timestamp = fields
-            .get("timestamp_ns")
-            .and_then(|text| text.parse::<u64>().ok())
-            .map(|nanos| {
-                UNIX_EPOCH
-                    .checked_add(Duration::from_nanos(nanos))
-                    .unwrap_or(timestamp)
-            })
-            .unwrap_or(timestamp);
-
         MapOutcome {
             record: RawStateRecord {
                 schema_name: self.schema.name.clone(),
                 schema_version: self.schema.version.clone(),
                 fields,
-                timestamp: record_timestamp,
+                timestamp,
             },
             absent_fields,
             absent_required_fields,
@@ -785,12 +782,20 @@ spec:
     }
 
     #[test]
-    fn record_timestamp_comes_from_timestamp_ns() {
+    fn record_timestamp_is_the_collection_time_and_the_observation_time_is_kept() {
+        // A small value is what a monotonic (since boot) source reports. It must neither be
+        // read as an epoch time nor changed: the record time is the collection time.
+        let collected = SystemTime::now();
         let provider = MapProvider::new(&[("source_id", "src-1"), ("timestamp_ns", "1500")]);
+        let outcome = mapper().map_to_raw_record(&provider, collected, "evt-1");
+        assert_eq!(outcome.record.timestamp, collected);
+        assert_eq!(outcome.record.fields["timestamp_ns"], "1500");
+    }
+
+    #[test]
+    fn an_absent_observation_time_is_not_invented() {
+        let provider = MapProvider::new(&[("source_id", "src-1")]);
         let outcome = mapper().map_to_raw_record(&provider, SystemTime::now(), "evt-1");
-        assert_eq!(
-            outcome.record.timestamp,
-            UNIX_EPOCH + Duration::from_nanos(1500)
-        );
+        assert!(!outcome.record.fields.contains_key("timestamp_ns"));
     }
 }

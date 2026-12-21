@@ -197,7 +197,9 @@ impl CollectorLifecycleState {
     }
 }
 
-/// Optional bounded collection window (Section 3.2).
+/// Optional bounded collection window (Section 3.2). It bounds the collection time of a record
+/// (`RawStateRecord::timestamp`), not the observation time in the record's `timestamp_ns`
+/// field, because the observation time may be in a monotonic clock domain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CollectionWindow {
     pub start: SystemTime,
@@ -212,6 +214,8 @@ pub struct RawStateRecord {
     pub schema_version: String,
     /// Field name to converted value (string form).
     pub fields: BTreeMap<String, String>,
+    /// Wall-clock time at which the collector took this record. The observation time of the
+    /// source is the `timestamp_ns` entry of `fields`, in the source's own clock domain.
     pub timestamp: SystemTime,
 }
 

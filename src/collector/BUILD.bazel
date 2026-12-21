@@ -4,23 +4,47 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["Cargo.toml"])
 
+_DEPS = [
+    "//src/common:vel_common",
+    "//src/plugin-abi:vel_plugin_abi",
+    "@vel_crates//:libc",
+    "@vel_crates//:libloading",
+    "@vel_crates//:regex",
+    "@vel_crates//:serde",
+    "@vel_crates//:serde_yaml",
+    "@vel_crates//:tracing",
+]
+
 rust_library(
     name = "vel_collector",
-    srcs = glob(["*.rs"]),
+    srcs = glob(
+        ["*.rs", "evidence_sources/*.rs"],
+        exclude = ["main.rs"],
+    ),
     crate_name = "vel_collector",
     edition = "2021",
-    deps = [
-        "//src/common:vel_common",
-        "//src/plugin-abi:vel_plugin_abi",
-        "@vel_crates//:regex",
-        "@vel_crates//:serde",
-        "@vel_crates//:serde_yaml",
-        "@vel_crates//:tracing",
-    ],
+    deps = _DEPS,
+)
+
+rust_binary(
+    name = "vel_collector_bin",
+    srcs = ["main.rs"],
+    crate_name = "vel_collector_bin",
+    edition = "2021",
+    deps = [":vel_collector"] + _DEPS,
 )
 
 rust_test(
     name = "vel_collector_test",
     crate = ":vel_collector",
     edition = "2021",
+)
+
+# Integration tests (Cargo runs them as `tests/collector_tests.rs`).
+rust_test(
+    name = "collector_tests",
+    srcs = ["tests/collector_tests.rs"],
+    data = ["//interfaces:evidence_layer_packages"],
+    edition = "2021",
+    deps = [":vel_collector"],
 )

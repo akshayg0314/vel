@@ -96,7 +96,7 @@ Each per-module document follows the same structure: Observable State, Source-Sp
 
 The S-CORE module state is normalized into Vehicle Evidence using the standard Normalization Mapping. All modules follow the same pattern — `commonMappings` project the shared identity/timestamp fields, and `evidenceMappings` project each `details.*` field to its own `evidenceType` — as shown in the canonical `score-lifecycle-to-evidence-v1.0.0.yaml` (`interfaces/score-evidence-layer-package/mappings/score-lifecycle-to-evidence-v1.0.0.yaml`).
 
-The clock domain is declared **per-source** in the Input Interface Definition (default `monotonic`, may be `wall-clock`). The S-CORE module mappings use `wall-clock` as the default because S-CORE events commonly carry wall-clock timestamps. Individual collector deployments MAY configure `monotonic` instead when reading hardware/steady clock sources, by overriding the `time.clockDomain` default in the `EvidenceNormalizationRule` for that source.
+The clock domain is declared **per-source** in the Normalization Mapping (`defaults.time.clockDomain`), not in the Input Interface Definition. The S-CORE module mappings use `wall-clock` as the default because S-CORE events commonly carry wall-clock timestamps. Individual collector deployments MAY configure `monotonic` instead when reading hardware/steady clock sources, by overriding the `time.clockDomain` default in the `EvidenceNormalizationRule` for that source.
 
 ## 7. Configuration-Driven Source Addition
 

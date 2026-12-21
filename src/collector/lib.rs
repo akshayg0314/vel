@@ -9,8 +9,10 @@
 //! | Diagram                      | Rust                                         |
 //! |------------------------------|----------------------------------------------|
 //! | `SourceCollector`            | [`source_collector::SourceCollector`] (trait) + [`core::CollectorCore`] |
+//! | `SCoreCollector`             | [`evidence_sources::score_collector::SCoreCollector`] |
 //! | `IStateFieldBindingProvider` | [`provider::StateFieldBindingProvider`]      |
 //! | `GenericFieldBindings`       | [`provider::GenericFieldBindings`]           |
+//! | `PluginLoader`               | [`plugin_loader::PluginLoader`]              |
 //! | `ConfigDrivenStateMapper`    | [`mapper::ConfigDrivenStateMapper`]          |
 //! | `CollectorDiagnostics`       | [`core::CollectorCore::report`] and friends  |
 //! | `RawEvidenceSchema`          | [`schema::RawEvidenceSchema`]                |
@@ -20,8 +22,10 @@
 
 pub mod config;
 pub mod core;
+pub mod evidence_sources;
 pub mod executor;
 pub mod mapper;
+pub mod plugin_loader;
 pub mod provider;
 pub mod source_collector;
 
@@ -30,4 +34,6 @@ pub mod source_collector;
 pub use vel_common::{error, logging, schema, types};
 
 pub use error::{CollectorError, Result};
+pub use evidence_sources::score_collector;
+pub use evidence_sources::score_collector::SCoreCollector;
 pub use source_collector::SourceCollector;
