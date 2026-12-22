@@ -217,6 +217,32 @@ pub struct RawStateRecord {
     /// Wall-clock time at which the collector took this record. The observation time of the
     /// source is the `timestamp_ns` entry of `fields`, in the source's own clock domain.
     pub timestamp: SystemTime,
+    /// Field name to the path the `RawEvidenceSchema` declares for it (for example `pid` to
+    /// `$.details.pid`). Normalization rules address values by these paths, so they are
+    /// resolved with [`RawStateRecord::value_at`] and need no reconstruction of a nested object.
+    pub field_paths: BTreeMap<String, String>,
+    /// Names of the fields whose native value was not in the field's `conversion.values` and
+    /// was replaced by its `unmappedValue` (for example `unknown`). Evidence built from such a
+    /// field is not an exact mapping: normalization must report `mappingQuality: unmapped`
+    /// for it instead of the rule's default.
+    pub unmapped_fields: Vec<String>,
+}
+
+impl RawStateRecord {
+    /// Value of the field the schema places at `path` (for example `$.details.pid`), or `None`
+    /// if no field has that path or the source did not supply it in this record.
+    pub fn value_at(&self, path: &str) -> Option<&str> {
+        self.field_paths
+            .iter()
+            .find(|(_, field_path)| field_path.as_str() == path)
+            .and_then(|(name, _)| self.fields.get(name))
+            .map(String::as_str)
+    }
+
+    /// Whether the value of field `name` is an `unmappedValue` rather than a converted one.
+    pub fn is_unmapped(&self, name: &str) -> bool {
+        self.unmapped_fields.iter().any(|field| field == name)
+    }
 }
 
 /// Metadata of the latest collection run (Section 3.3).

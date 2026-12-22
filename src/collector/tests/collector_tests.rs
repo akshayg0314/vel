@@ -412,6 +412,122 @@ fn unknown_native_value_becomes_unmapped_value_not_a_rejection() {
 }
 
 #[test]
+fn unmapped_value_is_flagged_on_the_record_for_normalization() {
+    let mock = Mock::with_event(&[("message_id", "m1"), ("state", "kDegraded")]);
+    let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();
+    collector.activate().unwrap();
+    let record = collector.collect().unwrap().remove(0);
+    assert_eq!(record.unmapped_fields, ["state"]);
+    assert!(record.is_unmapped("state"));
+    assert!(!record.is_unmapped("pid"));
+
+    let mock = Mock::with_event(&[("message_id", "m2"), ("state", "kRunning")]);
+    let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();
+    collector.activate().unwrap();
+    let record = collector.collect().unwrap().remove(0);
+    assert!(record.unmapped_fields.is_empty(), "a known value is exact");
+}
+
+#[test]
+fn record_values_resolve_by_the_schema_paths_the_normalization_reads() {
+    // The normalization rules read `$.details.pid`, `$.state` and `$.message_id`; the record
+    // keeps field names, so the schema path of each field must resolve to its value.
+    let mock = Mock::with_event(&[("message_id", "m1"), ("state", "kFailed"), ("pid", "42")]);
+    let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();
+    collector.activate().unwrap();
+    let record = collector.collect().unwrap().remove(0);
+    assert_eq!(record.value_at("$.details.pid"), Some("42"));
+    assert_eq!(record.value_at("$.state"), Some("failed"));
+    assert_eq!(record.value_at("$.message_id"), Some("m1"));
+    assert_eq!(record.value_at("$.details.missing"), None);
+
+    // A field the source did not supply does not resolve (fieldExists is false).
+    let mock = Mock::with_event(&[("message_id", "m2"), ("state", "kRunning")]);
+    let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();
+    collector.activate().unwrap();
+    let record = collector.collect().unwrap().remove(0);
+    assert_eq!(record.value_at("$.details.pid"), None);
+}
+
+#[test]
+fn synthetic_message_id_resolves_by_its_schema_path() {
+    let mock = Mock::with_event(&[("state", "kRunning")]);
+    let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();
+    collector.activate().unwrap();
+    let record = collector.collect().unwrap().remove(0);
+    let id = record.value_at("$.message_id").expect("message_id");
+    assert!(id.starts_with("vel.synthetic.test-collector."), "{id}");
+}
+
+// ----------------------------------------------------------------------
+// collection_window bounds the collection time, not the event time
+// ----------------------------------------------------------------------
+
+fn window_collector(event: &[(&str, &str)], start_secs: i64, end_secs: i64) -> SCoreCollector {
+    use std::time::SystemTime;
+    let schema_text = SCHEMA.replace(
+        "    - {name: pid,",
+        "    - {name: timestamp_ns, path: $.timestamp_ns, type: uint64, required: false}\n    - {name: pid,",
+    );
+    let schema = RawEvidenceSchema::parse(&schema_text, "test").unwrap();
+    let mut collector =
+        SCoreCollector::with_provider("test", schema, Box::new(Mock::with_event(event))).unwrap();
+    let now = SystemTime::now();
+    let shift = |secs: i64| {
+        if secs >= 0 {
+            now + Duration::from_secs(secs as u64)
+        } else {
+            now - Duration::from_secs(secs.unsigned_abs())
+        }
+    };
+    let mut cfg =
+        CollectorCoreConfig::new("test-collector", "score.test", CollectionTrigger::Event);
+    cfg.window = Some(vel_collector::types::CollectionWindow {
+        start: shift(start_secs),
+        end: shift(end_secs),
+    });
+    *collector.core_mut() = CollectorCore::new(cfg);
+    collector.activate().unwrap();
+    collector
+}
+
+#[test]
+fn delayed_event_is_kept_when_it_is_collected_inside_the_window() {
+    // The event happened long before the window (timestamp_ns = 1 ns after the epoch), but it
+    // is collected inside it, so it is kept: the window filters by collection time.
+    let mut collector = window_collector(
+        &[
+            ("message_id", "m1"),
+            ("state", "kRunning"),
+            ("timestamp_ns", "1"),
+        ],
+        -60,
+        60,
+    );
+    let records = collector.collect().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].fields["timestamp_ns"], "1",
+        "observation time is passed on unchanged"
+    );
+}
+
+#[test]
+fn event_collected_outside_the_window_is_dropped_whatever_its_event_time() {
+    // The event time is recent, but the record is collected after the window ended.
+    let mut collector = window_collector(
+        &[
+            ("message_id", "m1"),
+            ("state", "kRunning"),
+            ("timestamp_ns", "1700000000000000000"),
+        ],
+        -120,
+        -60,
+    );
+    assert!(collector.collect().unwrap().is_empty());
+}
+
+#[test]
 fn absent_field_is_left_out_not_replaced_by_a_placeholder() {
     let mock = Mock::with_event(&[("message_id", "m1"), ("state", "kRunning")]);
     let mut collector = SCoreCollector::with_provider("test", schema(), Box::new(mock)).unwrap();

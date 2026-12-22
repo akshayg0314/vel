@@ -37,7 +37,7 @@ Every collector accepts the following input parameters:
 | `collector_id` | `string` | Yes | Unique identifier of the collector instance (matches `collector_id` in the collector YAML). |
 | `source_ref` | `string` | Yes | Reference to the source being collected (e.g., `score.lifecycle`, `vendor-a.npu`, `hardware.sensor-0`). |
 | `collection_trigger` | `enum` | Yes | One of: `periodic`, `event`, `on_demand`. |
-| `collection_window` | `object` | No | Optional time window (`start`, `end`) for bounded collection. It bounds the collection time of each record, not the source's `timestamp_ns`. |
+| `collection_window` | `object` | No | Optional time window (`start`, `end`) for bounded collection. It bounds the collection time of each record (when VEL took it), not the source's `timestamp_ns`. Filtering by event time is not provided in this version; it needs the source's clock domain and a reliable clock relationship, and is planned as a follow-up. |
 | `parameters` | `object` | No | Source-specific collection parameters (e.g., filter criteria). |
 
 ### 3.3 Output Contract

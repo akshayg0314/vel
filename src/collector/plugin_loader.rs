@@ -484,9 +484,10 @@ struct PluginProvider {
     /// Handlers replaced by a later `subscribe`. A plugin thread may still be inside the old
     /// callback when the plugin is told to forget it, so they are freed only after `destroy`.
     retired: Vec<*mut UpdateHandler>,
-    /// `start` was called and no `stop` has followed. The plugin's `stop` is called at most once
-    /// per `start` and never on a plugin that was not started, so a plugin does not have to make
-    /// `stop` idempotent.
+    /// `start` was called and no `stop` has followed. The host is the only caller of the
+    /// plugin's `stop`: it calls it at most once per `start` (also after a failed `start`) and
+    /// never on a plugin that was not started. `destroy` does not call `stop`, so a plugin does
+    /// not have to make `stop` idempotent.
     started: bool,
     /// Declared last so it is dropped after the provider has been destroyed.
     library: Option<Library>,
@@ -574,7 +575,12 @@ impl StateFieldBindingProvider for PluginProvider {
         if code == 0 {
             Ok(())
         } else {
-            Err(ProviderError::new(code, c_buffer_to_string(&error)))
+            let error = ProviderError::new(code, c_buffer_to_string(&error));
+            // Release whatever the failed attempt acquired before the collector's activation
+            // retry calls `start` again, so attempts never overlap. This is the one `stop`
+            // of this `start`; the provider is not started afterwards.
+            self.stop();
+            Err(error)
         }
     }
 
@@ -782,6 +788,149 @@ mod tests {
             let message = load_error(&loader, &spec(yaml));
             assert!(message.contains(expected), "{yaml}: {message}");
         }
+    }
+
+    /// Call counters behind a hand-made provider table, so the host's start/stop/destroy
+    /// sequence can be observed without a real shared library.
+    #[derive(Default)]
+    struct Calls {
+        start: std::sync::atomic::AtomicU32,
+        stop: std::sync::atomic::AtomicU32,
+        destroy: std::sync::atomic::AtomicU32,
+        start_code: std::sync::atomic::AtomicU32,
+    }
+
+    fn calls<'a>(ctx: *mut c_void) -> &'a Calls {
+        // SAFETY: `ctx` is the `Calls` the test keeps alive for the whole provider lifetime.
+        unsafe { &*(ctx as *const Calls) }
+    }
+
+    unsafe extern "C" fn fake_field_count(_: *mut c_void) -> usize {
+        0
+    }
+    unsafe extern "C" fn fake_field_name(_: *mut c_void, _: usize) -> *mut c_char {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn fake_read_field(_: *mut c_void, _: *const c_char) -> *mut c_char {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn fake_subscribe(
+        _: *mut c_void,
+        _: Option<vel_plugin_abi::UpdateCallback>,
+        _: *mut c_void,
+    ) -> i32 {
+        0
+    }
+    unsafe extern "C" fn fake_start(ctx: *mut c_void, _: *mut c_char, _: usize) -> u16 {
+        use std::sync::atomic::Ordering::SeqCst;
+        calls(ctx).start.fetch_add(1, SeqCst);
+        calls(ctx).start_code.load(SeqCst) as u16
+    }
+    unsafe extern "C" fn fake_stop(ctx: *mut c_void) {
+        calls(ctx)
+            .stop
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    unsafe extern "C" fn fake_zero_i32(_: *mut c_void) -> i32 {
+        0
+    }
+    unsafe extern "C" fn fake_zero_u64(_: *mut c_void) -> u64 {
+        0
+    }
+    unsafe extern "C" fn fake_free_string(_: *mut c_char) {}
+    unsafe extern "C" fn fake_destroy(provider: *mut VelBindingProviderV1) {
+        // Like the SDK: destroy releases the provider but does not call `stop`.
+        let table = Box::from_raw(provider);
+        calls(table.ctx)
+            .destroy
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn fake_provider(calls: &Calls) -> PluginProvider {
+        let table = Box::new(VelBindingProviderV1 {
+            abi_version: ABI_VERSION,
+            ctx: calls as *const Calls as *mut c_void,
+            field_count: fake_field_count,
+            field_name: fake_field_name,
+            read_field: fake_read_field,
+            subscribe: fake_subscribe,
+            start: fake_start,
+            stop: fake_stop,
+            begin_cycle: fake_zero_i32,
+            has_pending: fake_zero_i32,
+            take_dropped_events: fake_zero_u64,
+            received_events: fake_zero_u64,
+            free_string: fake_free_string,
+        });
+        PluginProvider {
+            raw: Box::into_raw(table),
+            destroy: fake_destroy,
+            handler: None,
+            retired: Vec::new(),
+            started: false,
+            library: None,
+            library_name: "fake".into(),
+        }
+    }
+
+    #[test]
+    fn stop_is_called_exactly_once_per_start_across_stop_and_drop() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = Calls::default();
+        let mut provider = fake_provider(&calls);
+        provider.start().unwrap();
+        provider.stop();
+        provider.stop();
+        drop(provider);
+        assert_eq!(calls.start.load(SeqCst), 1);
+        assert_eq!(
+            calls.stop.load(SeqCst),
+            1,
+            "explicit stop, repeated stop and drop"
+        );
+        assert_eq!(calls.destroy.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn drop_stops_a_started_provider_once_and_never_an_unstarted_one() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = Calls::default();
+        let mut provider = fake_provider(&calls);
+        provider.start().unwrap();
+        drop(provider);
+        assert_eq!(calls.stop.load(SeqCst), 1);
+        assert_eq!(calls.destroy.load(SeqCst), 1);
+
+        let calls = Calls::default();
+        drop(fake_provider(&calls));
+        assert_eq!(calls.stop.load(SeqCst), 0, "never started, never stopped");
+        assert_eq!(calls.destroy.load(SeqCst), 1);
+    }
+
+    #[test]
+    fn failed_start_is_cleaned_up_before_the_next_attempt() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let calls = Calls::default();
+        calls.start_code.store(1002, SeqCst);
+        let mut provider = fake_provider(&calls);
+
+        let error = provider.start().expect_err("start fails");
+        assert_eq!(error.code, 1002);
+        assert_eq!(calls.stop.load(SeqCst), 1, "the failed attempt is stopped");
+
+        // The activation retry starts again on the same provider.
+        calls.start_code.store(0, SeqCst);
+        provider.start().unwrap();
+        assert_eq!(calls.start.load(SeqCst), 2);
+        assert_eq!(
+            calls.stop.load(SeqCst),
+            1,
+            "no stop while the retry is running"
+        );
+
+        drop(provider);
+        assert_eq!(calls.stop.load(SeqCst), 2, "one stop per start");
+        assert_eq!(calls.destroy.load(SeqCst), 1);
     }
 
     #[test]

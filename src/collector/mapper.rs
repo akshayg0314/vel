@@ -123,6 +123,7 @@ impl ConfigDrivenStateMapper {
         event_message_id: &str,
     ) -> MapOutcome {
         let mut fields = BTreeMap::new();
+        let mut field_paths = BTreeMap::new();
         let mut absent_fields = Vec::new();
         let mut absent_required_fields = Vec::new();
         let mut unmapped_values = Vec::new();
@@ -164,6 +165,7 @@ impl ConfigDrivenStateMapper {
             if let Some(violation) = validate_field(field, rules, &value) {
                 schema_violations.push(violation);
             }
+            field_paths.insert(field.name.clone(), field.path.clone());
             fields.insert(field.name.clone(), value);
         }
 
@@ -197,8 +199,16 @@ impl ConfigDrivenStateMapper {
                 });
             } else {
                 fields.insert(MESSAGE_ID_FIELD.to_string(), event_message_id.to_string());
+                if let Some(field) = self.schema.find(MESSAGE_ID_FIELD) {
+                    field_paths.insert(field.name.clone(), field.path.clone());
+                }
             }
         }
+
+        let unmapped_fields = unmapped_values
+            .iter()
+            .filter_map(|pair: &String| pair.split_once('=').map(|(name, _)| name.to_string()))
+            .collect();
 
         MapOutcome {
             record: RawStateRecord {
@@ -206,6 +216,8 @@ impl ConfigDrivenStateMapper {
                 schema_version: self.schema.version.clone(),
                 fields,
                 timestamp,
+                field_paths,
+                unmapped_fields,
             },
             absent_fields,
             absent_required_fields,
