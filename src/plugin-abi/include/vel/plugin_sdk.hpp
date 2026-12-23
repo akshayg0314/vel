@@ -112,8 +112,11 @@ class FieldBindingProvider
         (void)on_update;
         return false;
     }
-    /// Connect to the source. std::nullopt = success.
+    /// Connect to the source. std::nullopt = success. If it fails, the host calls Stop() once to
+    /// release anything the failed attempt acquired, and may then call Start() again.
     virtual std::optional<StartError> Start() = 0;
+    /// Release what Start() acquired. The host calls it at most once per Start() and never after
+    /// destroy; destroying the provider does not call it. It need not be idempotent.
     virtual void Stop() = 0;
     virtual bool BeginCycle() = 0;
     virtual bool HasPending() const = 0;
@@ -281,7 +284,8 @@ inline void Destroy(VelBindingProviderV1* table) noexcept
     try
     {
         auto* holder = static_cast<Holder*>(table->ctx);
-        holder->provider->Stop();
+        // The host owns Stop(): it calls it at most once per Start() (also after a failed
+        // Start()) before destroying the provider. Destroying must not stop a second time.
         delete holder;
     }
     catch (...)

@@ -96,7 +96,7 @@ S-CORE 모듈 상태는 공통 필수 필드를 모듈별 상태 필드로 확�
 
 S-CORE 모듈 상태는 표준 정규화 매핑을 사용하여 Vehicle Evidence로 정규화됩니다. 모든 모듈은 동일한 패턴을 따릅니다 — `commonMappings`는 공유 식별/타임스탬프 필드를 투영하고, `evidenceMappings`는 각 `details.*` 필드를 자체 `evidenceType`으로 투영합니다 — 표준 `score-lifecycle-to-evidence-v1.0.0.yaml` (`interfaces/score-evidence-layer-package/mappings/score-lifecycle-to-evidence-v1.0.0.yaml`)에 표시된 대로.
 
-클록 도메인은 입력 인터페이스 정의에서 **소스별로** 선언됩니다 (기본값 `monotonic`, `wall-clock`일 수 있음). S-CORE 모듈 매핑은 S-CORE 이벤트가 일반적으로 wall-clock 타임스탬프를 전달하므로 기본값으로 `wall-clock`을 사용합니다. 개별 수집기 배포는 해당 소스의 `EvidenceNormalizationRule`에서 `time.clockDomain` 기본값을 재정의하여 하드웨어/정상 클록 소스를 읽을 때 `monotonic`을 구성할 수 있습니다.
+클록 도메인은 입력 인터페이스 정의가 아니라 정규화 매핑(`defaults.time.clockDomain`)에서 **소스별로** 선언됩니다. S-CORE 모듈 매핑은 S-CORE 이벤트가 일반적으로 wall-clock 타임스탬프를 전달하므로 기본값으로 `wall-clock`을 사용합니다. 개별 수집기 배포는 해당 소스의 `EvidenceNormalizationRule`에서 `time.clockDomain` 기본값을 재정의하여 하드웨어/정상 클록 소스를 읽을 때 `monotonic`을 구성할 수 있습니다.
 
 ## 7. 구성 기반 소스 추가
 

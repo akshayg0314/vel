@@ -14,6 +14,8 @@
 namespace
 {
 
+int g_stop_calls = 0;
+
 class TestProvider final : public vel::sdk::FieldBindingProvider
 {
   public:
@@ -35,7 +37,7 @@ class TestProvider final : public vel::sdk::FieldBindingProvider
         return vel::sdk::StartError{VEL_ERR_TIMEOUT, "source timed out"};
     }
 
-    void Stop() override {}
+    void Stop() override { ++g_stop_calls; }
     bool BeginCycle() override { return true; }
     bool HasPending() const override { return true; }
     std::uint64_t TakeDroppedEvents() override { return 3; }
@@ -100,6 +102,9 @@ int main()
     assert(table->received_events(table->ctx) == 7);
 
     table->stop(table->ctx);
+    assert(g_stop_calls == 1);
+    // Destroying must not stop a second time: the host owns Stop().
     vel::sdk::detail::Destroy(table);
+    assert(g_stop_calls == 1);
     return 0;
 }

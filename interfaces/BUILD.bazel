@@ -1,0 +1,13 @@
+package(default_visibility = ["//visibility:public"])
+
+# Interface packages (schemas, mappings, collector configs) used as test data.
+filegroup(
+    name = "evidence_layer_packages",
+    srcs = glob(
+        [
+            "**/*.yaml",
+            "**/*.json",
+        ],
+        allow_empty = True,
+    ),
+)

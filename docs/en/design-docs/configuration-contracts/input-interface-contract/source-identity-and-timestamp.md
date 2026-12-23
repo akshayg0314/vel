@@ -32,8 +32,9 @@ The Input Interface Definition MUST declare a timestamp field. Requirements:
 - **Field name convention:** `timestamp_ns` (nanoseconds since epoch or since boot depending on clock domain).
 - **Type:** `uint64` (nanoseconds, non-negative).
 - **Requiredness:** `required: true`.
-- **Clock domain:** declared **per-source** in the Input Interface Definition. Accepted domains: `monotonic` (since boot) or `wall-clock` (epoch). Default is `monotonic` for runtime/hardware metrics, matching the reference example, but each source may declare its own domain. This allows mixed-domain sources to coexist in one deployment.
+- **Clock domain:** not declared in the Input Interface Definition. The raw schema only carries the value; the clock domain (`monotonic` since boot, or `wall-clock` epoch) is declared per source in the Normalization Mapping (`defaults.time.clockDomain` and the `timestamp` transform, see Section 4.2). It defaults to `monotonic` for runtime/hardware metrics (vendor-a mapping) and to `wall-clock` for S-CORE modules. This allows mixed-domain sources to coexist in one deployment.
 - **Precision:** nanoseconds. If the source provides a coarser timestamp, it should be converted to nanoseconds by the normalizer using the transform operation.
+- **Collector time strategy:** two times exist and they are never mixed. The *observation time* is the source's `timestamp_ns` field. The collector passes it on exactly as supplied, in the source's own clock domain, and never converts, rewrites or invents it; a missing required `timestamp_ns` is a `missingRequiredField` violation. The *collection time* is the wall-clock time at which the collector took the record (`RawStateRecord.timestamp`). A `monotonic` value cannot be compared with a wall-clock window, so the `collection_window` filter compares the collection time only and behaves the same for every source, whatever its clock domain. This means `collection_window` limits collection by processing time: an event that occurred inside the window but was collected after it is excluded. Filtering by observation time is not part of this version. It would need the source's clock domain (which the collector does not know, see above) and a reliable relationship between that clock and wall-clock time, plus an explicit rule for sources without one; it is planned as a follow-up.
 
 ### 3.3 Identity/timestamp placement in contract
 
@@ -45,7 +46,7 @@ Identity and timestamp fields are part of the Input Interface Definition's `spec
 - A synthetic message id identifies the collected event, not the record contents: two events with identical values get different ids. It is built from the collector id, the start time of the collector instance and a per-instance sequence number (`vel.synthetic.<collector_id>.<instance>.<sequence>`), so ids do not repeat after a collector restart. A source event that is delivered again after a restart is a new event and gets a new id; the synthetic id does not deduplicate redeliveries.
 - An empty or whitespace-only `message_id` from the source is treated as missing and replaced by the synthetic id. If no usable id exists at all, the record is rejected with a `missingRequiredField` violation for `message_id`.
 - `execution_id` is always the correlation identifier (FR-VEL-008). It MAY be shared across multiple messages (e.g., all messages from one inference run), enabling downstream consumers to group evidence records belonging to the same source event. No separate correlation field is needed.
-- VEL does not guarantee cross-source clock synchronization; each source declares its own clock domain, and consumers must account for domain differences when aggregating records from multiple sources.
+- VEL does not guarantee cross-source clock synchronization; each source's Normalization Mapping declares its own clock domain, and consumers must account for domain differences when aggregating records from multiple sources.
 
 ## 4. Configuration Format
 
@@ -72,21 +73,22 @@ spec:
     # ... additional source-specific fields omitted for brevity
 ```
 
-### 4.2 Clock domain declaration (optional extension proposal)
+### 4.2 Clock domain declaration (Normalization Mapping)
+
+The clock domain is a property of the normalized output (`time.clockDomain` is required by the output schema), so it is declared in the Normalization Mapping, not in the Input Interface Definition. The collector passes `timestamp_ns` on unchanged and does not need to know the domain; the domain is attached later, during normalization.
 
 ```yaml
 spec:
-  owner: runtime-vendor
-  encoding: json
-  messageType: VendorANpuStatus
-  additionalFields: reject
-  time:
-    clockDomain: monotonic   # or wall-clock
-    precision: ns
-  fields: [...]
+  defaults:
+    time: {clockDomain: monotonic}   # or wall-clock
+  commonMappings:
+    - sourcePath: $.timestamp_ns
+      targetPath: $.time.eventTimestampNs
+      required: true
+      transform: {operation: timestamp, sourceUnit: ns, clockDomain: monotonic}
 ```
 
-> Note: the `time` block is a proposed extension. Whether the clock domain lives here or in the Normalization Mapping contract is an open design item.
+A deployment may override the default for one source (for example `monotonic` for a steady-clock hardware source) in that source's `EvidenceNormalizationRule`. A separate `time` block in the raw schema is not required.
 
 ## 5. Behavioral Semantics
 

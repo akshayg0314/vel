@@ -34,7 +34,7 @@ VEL 아키텍처에서 입력 계약은 구성 기반입니다. 각 소스(런�
   - `type` — 데이터 유형 (string, number, int32, uint64, bool, enum 등).
   - `required` — 필드가 반드시 존재해야 하는지 여부.
   - 선택적 제약 조건: `range`, `allowedValues`, `pattern`, `minimum`, `maximum`.
-  - 선택적 `conversion` — [source-collector-interface-design.md Section 3.7](../../evidence-ingestion/source-collector-interface-design.md#37-필드-값-변환-공통-수집기-내부-구조) 참조. raw 값이 인터페이스별, 잠재적으로 개방형 값 집합(예: 향후 소스 릴리스에서 늘어날 수 있는 네이티브 enum)에서 비롯된 필드에 사용됩니다: 현재 알려진 raw 라벨에서 evidence 문자열 형태로의 `values` 맵과, 아직 그 맵에 없는 값에 대한 `unmappedValue`(기본값 `"unknown"`)를 선언합니다 — 인식되지 않은 raw 값은 거부되거나 그대로 보존되지 않고 해당 표준 문자열로 표시됩니다. **`conversion`을 사용하는 필드는 `type: enum`/`allowedValues`가 아닌 `type: string`으로 선언됩니다** — 언제 어느 것을 선호할지에 대해서는 아래 Section 3.5를 참조하십시오.
+  - 선택적 `conversion` — [source-collector-interface-design.md Section 3.7](../../evidence-ingestion/source-collector-interface-design.md#37-필드-값-변환-공통-수집기-내부-구조) 참조. raw 값이 인터페이스별, 잠재적으로 개방형 값 집합(예: 향후 소스 릴리스에서 늘어날 수 있는 네이티브 enum)에서 비롯된 필드에 사용됩니다: 현재 알려진 raw 라벨에서 evidence 문자열 형태로의 `values` 맵과, 아직 그 맵에 없는 값에 대한 `unmappedValue`(기본값 `"unknown"`)를 선언합니다 — 인식되지 않은 raw 값은 거부되거나 그대로 보존되지 않고 해당 표준 문자열로 표시됩니다. 수집기는 이런 필드의 이름을 `RawStateRecord.unmapped_fields`에 기록하므로, 정규화는 해당 필드로 만든 evidence에 매핑 기본값 `exact` 대신 `mappingQuality: unmapped`를 보고합니다. 레코드의 값은 각 필드의 스키마 `path`(예: `$.details.pid`, `RawStateRecord::value_at`로 조회)로 접근하며 중첩 객체를 다시 만들 필요가 없습니다. **`conversion`을 사용하는 필드는 `type: enum`/`allowedValues`가 아닌 `type: string`으로 선언됩니다** — 언제 어느 것을 선호할지에 대해서는 아래 Section 3.5를 참조하십시오.
 - **추가 필드 정책** — 스키마에 선언되지 않은 필드에 대한 `reject` 또는 `allow`.
 
 입력 계약은 **검증기 중립적**입니다: 계약 형식은 특정 스키마 검증 엔진과 독립적입니다. 구체적인 검증기와 지원되는 제약 조건 유형은 배포 시 선택됩니다.

@@ -103,6 +103,8 @@ pub struct VelBindingProviderV1 {
     ) -> i32,
     /// Connect to the source. Returns 0 on success, otherwise an `ERR_*` code and a message in `error`.
     pub start: unsafe extern "C" fn(ctx: *mut c_void, error: *mut c_char, error_len: usize) -> u16,
+    /// Called by the host at most once per `start` (also after a failed `start`), never on a
+    /// provider that was not started. `destroy` does not call it, so it need not be idempotent.
     pub stop: unsafe extern "C" fn(ctx: *mut c_void),
     /// Latch the oldest pending snapshot. Returns 1 if one was latched, 0 if none is pending.
     pub begin_cycle: unsafe extern "C" fn(ctx: *mut c_void) -> i32,

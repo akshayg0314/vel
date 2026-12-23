@@ -97,8 +97,12 @@ typedef struct VelBindingProviderV1 {
     char* (*read_field)(void* ctx, const char* name);
     /* 1 = event-driven path registered, 0 = pull-only (callback unused). cb == NULL unregisters. */
     int32_t (*subscribe)(void* ctx, VelUpdateFn cb, void* user);
-    /* Connect to the source. 0 = success, otherwise a VEL_ERR_* code and a message in `error`. */
+    /* Connect to the source. 0 = success, otherwise a VEL_ERR_* code and a message in `error`.
+     * After a failed start the host calls stop once to release what the attempt acquired and may
+     * then call start again. */
     uint16_t (*start)(void* ctx, char* error, size_t error_len);
+    /* Called by the host at most once per start, never on a provider that was not started. The
+     * destroy function does not call it, so it need not be idempotent. */
     void (*stop)(void* ctx);
     /* Latch the oldest pending snapshot: 1 = latched, 0 = none pending. */
     int32_t (*begin_cycle)(void* ctx);
