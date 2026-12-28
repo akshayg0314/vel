@@ -1,0 +1,25 @@
+load("@rules_rust//rust:defs.bzl", "rust_shared_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+# Reference field-binding plugin written in Rust with vel-plugin-sdk.
+#
+#   bazel build //src/plugins/example-field-bindings:vel_example_field_bindings
+#
+# Produces libvel_example_field_bindings.so; point fieldBindingProvider.plugin.library at it.
+rust_shared_library(
+    name = "vel_example_field_bindings",
+    srcs = glob(["*.rs"]),
+    crate_name = "vel_example_field_bindings",
+    crate_root = "lib.rs",
+    edition = "2021",
+    deps = ["//src/plugin-sdk:vel_plugin_sdk"],
+)
+
+rust_test(
+    name = "vel_example_field_bindings_test",
+    crate = ":vel_example_field_bindings",
+    edition = "2021",
+)

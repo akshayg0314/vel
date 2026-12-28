@@ -1,6 +1,6 @@
 # VEL source code
 
-Rust core with C++ binding plugins. A collector instance is one collector YAML, one source and one plugin (or the
+Rust core with C++ or Rust plugins. A collector instance is one collector YAML, one source and one plugin (or the
 built-in generic binding). Several modules are collected by running one instance per module.
 
 ```
@@ -18,8 +18,10 @@ src/
 │   └── lib.rs
 ├── plugin-abi/                  vel-plugin-abi: C ABI between core and plugins
 │   └── include/vel/               plugin_abi.h, plugin_sdk.hpp (C++ SDK)
+├── plugin-sdk/                  vel-plugin-sdk: Rust SDK for plugins (trait + vel_define_plugin!)
 └── plugins/
-    └── lifecycle-field-bindings/  C++ binding plugin of one S-CORE module (one directory per module)
+    ├── lifecycle-field-bindings/  C++ binding plugin of one S-CORE module (one directory per module)
+    └── example-field-bindings/    Rust reference plugin (cdylib) built with vel-plugin-sdk
 ```
 
 Each crate keeps its sources directly in its folder and uses one file per module. Code needed by more than one
@@ -49,6 +51,11 @@ S-CORE module --module API--> lib<module>-field-bindings.so --C ABI--> vel_colle
   collector thread latches one snapshot per cycle, so a record never mixes two events.
 - **Raw values only:** the plugin returns native values; conversion happens once, in `ConfigDrivenStateMapper`, from the
   schema's `conversion` block.
+- **Writing a plugin in Rust:** implement `vel_plugin_sdk::FieldBindingProvider`, write one factory
+  `fn(&Settings) -> Result<Box<dyn FieldBindingProvider>, String>`, add `vel_define_plugin!(make)` and build the crate
+  with `crate-type = ["cdylib"]`. The SDK exports the C symbols and stops panics at the boundary.
+  `src/plugins/example-field-bindings` is a complete example (pull and push); the collector test
+  `rust_plugin_loader` loads it through `PluginLoader`.
 - **One `mw::com` runtime per process:** a plugin contains its own copy, so run each `mw::com` plugin in its own
   collector process.
 - **Writing a plugin:** derive from `vel::sdk::FieldBindingProvider`, write one factory, add `VEL_DEFINE_PLUGIN(Make)`.
@@ -57,7 +64,7 @@ S-CORE module --module API--> lib<module>-field-bindings.so --C ABI--> vel_colle
 ## Build and test
 
 ```
-bazel build //src/common/... //src/plugin-abi/... //src/collector/...
+bazel build //src/common/... //src/plugin-abi/... //src/plugin-sdk/... //src/collector/...
 bazel test //src/...
 cargo build --workspace && cargo test --workspace     # local development
 ```
@@ -71,6 +78,13 @@ bazel build --config=x86_64-linux //src/plugins/<module>-field-bindings:lib<modu
 ```
 
 To build against a local module checkout, add a `local_path_override` to `MODULE.bazel` (do not commit it).
+
+A Rust plugin needs no S-CORE toolchain unless its module API requires one:
+
+```
+bazel build //src/plugins/example-field-bindings:vel_example_field_bindings
+cargo build -p vel-example-field-bindings
+```
 
 ## Run a collector
 

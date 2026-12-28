@@ -7,8 +7,9 @@
 //!
 //! This crate is the Rust mirror of the language-neutral C header
 //! `include/vel/plugin_abi.h`, which is the source of truth. Plugins may be written in any
-//! language that exports C symbols; the S-CORE module plugins are written in C++ because the
-//! S-CORE module APIs are C++. A plugin exports exactly three symbols:
+//! language that exports C symbols. `plugin_sdk.hpp` (C++) and the `vel-plugin-sdk` crate (Rust)
+//! implement this contract once so a plugin only supplies its own source access. A plugin
+//! exports exactly three symbols:
 //!
 //! ```text
 //! int32_t vel_plugin_abi_version(void);

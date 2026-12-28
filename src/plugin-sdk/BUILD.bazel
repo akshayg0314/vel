@@ -1,0 +1,20 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Cargo.toml"])
+
+# Rust SDK for field-binding plugins (the Rust counterpart of the C++ plugin_sdk.hpp).
+rust_library(
+    name = "vel_plugin_sdk",
+    srcs = ["lib.rs"] + glob(["tests.rs"]),
+    crate_name = "vel_plugin_sdk",
+    edition = "2021",
+    deps = ["//src/plugin-abi:vel_plugin_abi"],
+)
+
+rust_test(
+    name = "vel_plugin_sdk_test",
+    crate = ":vel_plugin_sdk",
+    edition = "2021",
+)
