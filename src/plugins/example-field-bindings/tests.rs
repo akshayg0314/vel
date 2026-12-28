@@ -190,3 +190,66 @@ fn stop_is_idempotent_and_ends_the_worker() {
     thread::sleep(Duration::from_millis(30));
     assert_eq!(provider.received_events(), received);
 }
+
+#[test]
+fn failed_start_cleanup_stop_keeps_the_handler_for_the_retry() {
+    // The host registers its handler once, then on a failed start calls stop and retries.
+    let file = TempFile::new("retry", "power=ON\n");
+    let provider = provider(&[
+        ("file", file.path()),
+        ("fields", "power"),
+        ("mode", "push"),
+        ("poll_ms", "5"),
+    ]);
+    let notified = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&notified);
+    assert!(provider.subscribe(Some(Box::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }))));
+
+    std::fs::remove_file(file.path()).unwrap();
+    assert!(provider.start().is_err());
+    provider.stop();
+
+    file.write("power=ON\n");
+    provider.start().unwrap();
+    wait_for("a notification after the retry", || {
+        notified.load(Ordering::SeqCst) >= 1
+    });
+    provider.stop();
+}
+
+#[test]
+fn stop_discards_events_of_the_ended_run() {
+    let file = TempFile::new("restart", "power=ON\n");
+    let provider = provider(&[
+        ("file", file.path()),
+        ("fields", "power"),
+        ("mode", "push"),
+        ("poll_ms", "5"),
+    ]);
+    provider.start().unwrap();
+    wait_for("the first snapshot", || provider.has_pending());
+    provider.stop();
+    assert!(!provider.has_pending());
+}
+
+#[test]
+fn a_panicking_handler_does_not_stop_event_delivery() {
+    let file = TempFile::new("panic", "power=0\n");
+    let provider = provider(&[
+        ("file", file.path()),
+        ("fields", "power"),
+        ("mode", "push"),
+        ("poll_ms", "5"),
+    ]);
+    assert!(provider.subscribe(Some(Box::new(|| panic!("handler failure")))));
+    provider.start().unwrap();
+    wait_for("the first snapshot", || provider.received_events() == 1);
+
+    file.write("power=1\n");
+    wait_for("a snapshot after the panic", || {
+        provider.received_events() == 2
+    });
+    provider.stop();
+}

@@ -219,6 +219,11 @@ pub trait FieldBindingProvider: Send + Sync {
     /// Disconnect from the source and stop every thread that uses the handler or the logger.
     /// The host calls it at most once per `start`, never after `destroy`; destroying the
     /// provider does not call it, and it need not be idempotent.
+    ///
+    /// `stop` also runs as cleanup after a failed `start`, and the host then retries `start`
+    /// on the same provider. It must therefore keep what the host set up once (the handler
+    /// registered by `subscribe` is released only by `subscribe(None)`) and may discard only
+    /// what the ended run produced.
     fn stop(&self);
 
     /// Latch the oldest pending snapshot. `false` if nothing is pending.

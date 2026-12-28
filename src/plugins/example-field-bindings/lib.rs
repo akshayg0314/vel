@@ -25,6 +25,7 @@
 //! the oldest queued snapshot. Values are returned raw; enum mapping stays with the VEL core.
 
 use std::collections::{HashMap, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -108,19 +109,31 @@ impl Shared {
         }
     }
 
+    /// One poll of the source: queue a snapshot when it differs from the last one seen.
+    fn poll_once(&self, last_seen: &mut Option<Snapshot>) {
+        match self.read_snapshot() {
+            Ok(snapshot) if last_seen.as_ref() != Some(&snapshot) => {
+                *last_seen = Some(snapshot.clone());
+                self.push_event(snapshot);
+            }
+            Ok(_) => {}
+            Err(error) => self.log.warn(
+                "source_read_failed",
+                &format!("{}: {error}", self.path.display()),
+            ),
+        }
+    }
+
+    /// Worker loop. A panic in one poll (for example in the host callback) is logged and the
+    /// loop keeps running, so event delivery never stops silently.
     fn watch(&self, poll: Duration) {
         let mut last_seen: Option<Snapshot> = None;
         while self.running.load(Ordering::Acquire) {
-            match self.read_snapshot() {
-                Ok(snapshot) if last_seen.as_ref() != Some(&snapshot) => {
-                    last_seen = Some(snapshot.clone());
-                    self.push_event(snapshot);
-                }
-                Ok(_) => {}
-                Err(error) => self.log.warn(
-                    "source_read_failed",
-                    &format!("{}: {error}", self.path.display()),
-                ),
+            if catch_unwind(AssertUnwindSafe(|| self.poll_once(&mut last_seen))).is_err() {
+                self.log.error(
+                    "worker_panicked",
+                    "a poll panicked; the worker keeps running",
+                );
             }
             thread::sleep(poll);
         }
@@ -166,11 +179,19 @@ impl FieldBindingProvider for FileProvider {
     }
 
     fn stop(&self) {
-        self.shared.running.store(false, Ordering::Release);
+        // The host also calls stop to clean up after a failed start and then retries start on
+        // the same provider. Its handler is registered once through `subscribe` and is released
+        // only by `subscribe(None)`, so stop must keep it. Events queued by a previous run are
+        // discarded only when a run actually ended, so a cleanup stop never loses state.
+        let was_running = self.shared.running.swap(false, Ordering::AcqRel);
         if let Some(worker) = lock(&self.worker).take() {
             let _ = worker.join();
         }
-        *lock(&self.shared.handler) = None;
+        if was_running {
+            let mut state = lock(&self.shared.state);
+            state.queue.clear();
+            state.latched.clear();
+        }
     }
 
     fn begin_cycle(&self) -> bool {
