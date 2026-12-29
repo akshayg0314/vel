@@ -53,6 +53,11 @@ extern "C" {
 #define VEL_ERR_RESOURCE_EXHAUSTION 1007
 #define VEL_ERR_INTERNAL 1999
 
+/* begin_cycle result: the plugin failed (exception or panic) and logged the detail through the host
+ * logger. The host reports an internal error instead of "nothing pending". It is a new value of the
+ * existing int32_t result, so the table layout and VEL_PLUGIN_ABI_VERSION are unchanged. */
+#define VEL_BEGIN_CYCLE_FAILED (-1)
+
 /* Log levels for the host log callback. */
 #define VEL_LOG_DEBUG 0
 #define VEL_LOG_INFO 1
@@ -104,7 +109,7 @@ typedef struct VelBindingProviderV1 {
     /* Called by the host at most once per start, never on a provider that was not started. The
      * destroy function does not call it, so it need not be idempotent. */
     void (*stop)(void* ctx);
-    /* Latch the oldest pending snapshot: 1 = latched, 0 = none pending. */
+    /* Latch the oldest pending snapshot: 1 = latched, 0 = none pending, VEL_BEGIN_CYCLE_FAILED = failed. */
     int32_t (*begin_cycle)(void* ctx);
     int32_t (*has_pending)(void* ctx);
     /* Events dropped (input queue full) since the previous call; resets the counter. */

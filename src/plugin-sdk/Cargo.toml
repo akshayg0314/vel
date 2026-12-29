@@ -1,0 +1,13 @@
+[package]
+name = "vel-plugin-sdk"
+description = "Rust SDK for VEL field-binding plugins: exports the plugin C ABI around a provider trait"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+vel-plugin-abi.workspace = true

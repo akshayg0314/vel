@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "src/common",
     "src/plugin-abi",
+    "src/plugin-sdk",
+    "src/plugins/example-field-bindings",
     "src/collector",
 ]
 
@@ -15,9 +17,10 @@ publish = false
 [workspace.dependencies]
 vel-common = { path = "src/common" }
 vel-plugin-abi = { path = "src/plugin-abi" }
+vel-plugin-sdk = { path = "src/plugin-sdk" }
+libloading = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_yaml = "0.9"
 tracing = "0.1"
 regex = "1"
 libc = "0.2"
-libloading = "0.8"

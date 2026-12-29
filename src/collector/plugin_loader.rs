@@ -26,7 +26,8 @@ use libloading::{Library, Symbol};
 use serde_yaml::Value;
 use vel_plugin_abi::{
     AbiVersionFn, CreateFn, DestroyFn, VelBindingProviderV1, VelKeyValue, VelPluginSettings,
-    ABI_VERSION, LOG_DEBUG, LOG_ERROR, LOG_INFO, SYMBOL_ABI_VERSION, SYMBOL_DESTROY,
+    ABI_VERSION, BEGIN_CYCLE_FAILED, ERR_INTERNAL, LOG_DEBUG, LOG_ERROR, LOG_INFO,
+    SYMBOL_ABI_VERSION, SYMBOL_DESTROY,
 };
 
 use crate::config::{settings_as_strings, PluginSpec, ProviderKind, ProviderSpec};
@@ -591,7 +592,25 @@ impl StateFieldBindingProvider for PluginProvider {
     }
 
     fn begin_cycle(&mut self) -> std::result::Result<bool, ProviderError> {
-        Ok(unsafe { (self.table().begin_cycle)(self.table().ctx) } == 1)
+        match unsafe { (self.table().begin_cycle)(self.table().ctx) } {
+            1 => Ok(true),
+            BEGIN_CYCLE_FAILED => {
+                tracing::error!(
+                    stage = "PLUGIN",
+                    event = "begin_cycle_failed",
+                    library = %self.library_name,
+                    "plugin reported a failure in begin_cycle"
+                );
+                Err(ProviderError::new(
+                    ERR_INTERNAL,
+                    format!(
+                        "plugin '{}' failed in begin_cycle; see the plugin log",
+                        self.library_name
+                    ),
+                ))
+            }
+            _ => Ok(false),
+        }
     }
 
     fn has_pending(&self) -> bool {
@@ -834,6 +853,12 @@ mod tests {
     unsafe extern "C" fn fake_zero_i32(_: *mut c_void) -> i32 {
         0
     }
+    unsafe extern "C" fn fake_failed_cycle(_: *mut c_void) -> i32 {
+        BEGIN_CYCLE_FAILED
+    }
+    unsafe extern "C" fn fake_latched_cycle(_: *mut c_void) -> i32 {
+        1
+    }
     unsafe extern "C" fn fake_zero_u64(_: *mut c_void) -> u64 {
         0
     }
@@ -871,6 +896,28 @@ mod tests {
             library: None,
             library_name: "fake".into(),
         }
+    }
+
+    #[test]
+    fn begin_cycle_distinguishes_pending_none_and_failed() {
+        let calls = Calls::default();
+        let mut provider = fake_provider(&calls);
+        let set_cycle = |provider: &PluginProvider, f: unsafe extern "C" fn(*mut c_void) -> i32| {
+            // SAFETY: the table is owned by the provider and not shared with another thread.
+            unsafe { (*provider.raw).begin_cycle = f };
+        };
+
+        set_cycle(&provider, fake_latched_cycle);
+        assert!(provider.begin_cycle().unwrap());
+        set_cycle(&provider, fake_zero_i32);
+        assert!(!provider.begin_cycle().unwrap());
+
+        set_cycle(&provider, fake_failed_cycle);
+        let error = provider
+            .begin_cycle()
+            .expect_err("a plugin failure is an error");
+        assert_eq!(error.code, ERR_INTERNAL);
+        assert!(error.message.contains("begin_cycle"), "{}", error.message);
     }
 
     #[test]

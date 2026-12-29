@@ -63,7 +63,7 @@ LP -> RT : on_update() (catch_unwind guarded)
 RT -> COL : collect() -> read_records()
 COL -> LP : begin_cycle()
 LP -> PLG : table.begin_cycle(ctx)
-PLG --> LP : 1 latched / 0 none pending
+PLG --> LP : 1 latched / 0 none pending / -1 failed
 alt nothing pending
   COL --> RT : no records
 else snapshot latched

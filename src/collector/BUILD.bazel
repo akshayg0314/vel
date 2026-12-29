@@ -48,3 +48,17 @@ rust_test(
     edition = "2021",
     deps = [":vel_collector"],
 )
+
+# Loads the Rust reference plugin through PluginLoader (proves the SDK satisfies the C ABI).
+rust_test(
+    name = "rust_plugin_loader_test",
+    srcs = ["tests/rust_plugin_loader.rs"],
+    data = ["//src/plugins/example-field-bindings:vel_example_field_bindings"],
+    edition = "2021",
+    env = {"VEL_EXAMPLE_PLUGIN": "$(rootpath //src/plugins/example-field-bindings:vel_example_field_bindings)"},
+    deps = [
+        ":vel_collector",
+        "//src/plugin-abi:vel_plugin_abi",
+        "@vel_crates//:serde_yaml",
+    ],
+)

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,7 @@ namespace
 {
 
 int g_stop_calls = 0;
+bool g_throw_in_begin_cycle = false;
 
 class TestProvider final : public vel::sdk::FieldBindingProvider
 {
@@ -38,7 +40,11 @@ class TestProvider final : public vel::sdk::FieldBindingProvider
     }
 
     void Stop() override { ++g_stop_calls; }
-    bool BeginCycle() override { return true; }
+    bool BeginCycle() override
+    {
+        if (g_throw_in_begin_cycle) throw std::runtime_error("begin cycle failed");
+        return true;
+    }
     bool HasPending() const override { return true; }
     std::uint64_t TakeDroppedEvents() override { return 3; }
     std::uint64_t ReceivedEvents() const override { return 7; }
@@ -97,6 +103,10 @@ int main()
     assert(std::strcmp(start_error, "source timed out") == 0);
 
     assert(table->begin_cycle(table->ctx) == 1);
+    // An exception is a failure, not "nothing pending".
+    g_throw_in_begin_cycle = true;
+    assert(table->begin_cycle(table->ctx) == VEL_BEGIN_CYCLE_FAILED);
+    g_throw_in_begin_cycle = false;
     assert(table->has_pending(table->ctx) == 1);
     assert(table->take_dropped_events(table->ctx) == 3);
     assert(table->received_events(table->ctx) == 7);

@@ -105,6 +105,7 @@ spec:
   - Functions may be called from any thread and must not throw or unwind across the boundary.
   - `start` returns `0` or a `VEL_ERR_*` code (numbering as in Section 5.1) and writes a message into the caller-provided buffer.
   - `subscribe` returns `1` for an event-driven source and `0` for a pull-only source.
+  - `begin_cycle` returns `1` (snapshot latched), `0` (nothing pending) or `-1` (`VEL_BEGIN_CYCLE_FAILED`, the plugin failed and logged the detail through the host logger). The host reports `-1` as an internal error, so the collector moves to ERROR instead of treating the failure as an empty queue. It is a new value of the existing `int32_t` result: the table layout and `VEL_PLUGIN_ABI_VERSION` are unchanged. `begin_cycle` is the only call with an error result, so a plugin that fails in another call (for example `read_field`) reports it with its next `begin_cycle`.
   - Lifetimes of the host log callback and settings strings are defined in the header.
 
   `include/vel/plugin_abi.h` is the source of truth and `vel-plugin-abi` is its Rust mirror. Struct sizes are asserted on both sides, and any layout or semantic change bumps `VEL_PLUGIN_ABI_VERSION`. C++ plugins use the header-only `plugin_sdk.hpp` (`FieldBindingProvider` and `VEL_DEFINE_PLUGIN(factory)`), which defines the three exported symbols and turns exceptions into error returns.

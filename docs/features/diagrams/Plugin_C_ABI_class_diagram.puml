@@ -126,7 +126,7 @@ package "C-ABI Boundary  (vel-plugin-abi crate  |  include/vel/plugin_abi.h)" as
   }
 }
 
-package "Plugin (C++ or any C-exporting language, independently built)" as PluginSide {
+package "Plugin (C++ SDK, Rust SDK or any C-exporting language, independently built)" as PluginSide {
   abstract class "vel::sdk::FieldBindingProvider" as SdkProvider {
     +FieldNames() : vector<string>
     +ReadField(name) : optional<string>
@@ -150,8 +150,36 @@ package "Plugin (C++ or any C-exporting language, independently built)" as Plugi
     Guard(): no exception crosses the boundary
   }
 
-  class "<Module>FieldBindings" as ModulePlugin <<module-specific, e.g. Lifecycle>> {
+  interface "vel_plugin_sdk::FieldBindingProvider" as RustSdkProvider <<Rust trait, Send + Sync>> {
+    +field_names() : Vec<String>
+    +read_field(name) : Option<String>
+    +subscribe(on_update : Option<UpdateHandler>) : bool
+    +start() : Result<(), StartError>
+    +stop()
+    +begin_cycle() : bool
+    +has_pending() : bool
+    +take_dropped_events() : u64
+    +received_events() : u64
+  }
+
+  class "vel_plugin_sdk::Settings / Logger" as RustSdkSettings {
+    +get(key) : Option<&str>
+    +get_or(key, fallback) : &str
+    +log : Logger
+  }
+
+  class "vel_define_plugin!(factory)" as RustDefineMacro <<macro>> {
+    defines the 3 exported symbols
+    catch_unwind: no panic crosses the boundary
+  }
+
+  class "<Module>FieldBindings" as ModulePlugin <<C++ module plugin, e.g. Lifecycle>> {
     native S-CORE API access
+    one immutable snapshot per event
+  }
+
+  class "<Module>Provider" as RustModulePlugin <<Rust module plugin, e.g. example-field-bindings>> {
+    native module API access
     one immutable snapshot per event
   }
 }
@@ -178,6 +206,11 @@ DefineMacro ..> Exports : defines
 DefineMacro ..> SdkProvider : wraps factory result
 DefineMacro ..> VelBindingProviderV1 : fills table (trampolines)
 ModulePlugin --|> SdkProvider
+RustDefineMacro ..> Exports : defines
+RustDefineMacro ..> RustSdkProvider : wraps factory result
+RustDefineMacro ..> VelBindingProviderV1 : fills table
+RustModulePlugin ..|> RustSdkProvider
+RustSdkSettings ..> VelPluginSettings : converted from
 SdkSettings ..> VelPluginSettings : converted from
 VelBindingProviderV1 ..> Consts : codes
 
@@ -196,6 +229,7 @@ end note
 
 note bottom of Boundary
   • Source of truth: plugin_abi.h; Rust mirror in vel-plugin-abi/lib.rs
+  • SDKs: plugin_sdk.hpp (C++), vel-plugin-sdk (Rust)
   • Layout guarded by static_assert (64-bit: VelKeyValue 16,
     VelPluginSettings 32, VelBindingProviderV1 104 bytes)
   • Any layout/semantic change bumps VEL_PLUGIN_ABI_VERSION

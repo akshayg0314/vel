@@ -37,6 +37,8 @@ crate.from_cargo(
         "//src/collector:Cargo.toml",
         "//src/common:Cargo.toml",
         "//src/plugin-abi:Cargo.toml",
+        "//src/plugin-sdk:Cargo.toml",
+        "//src/plugins/example-field-bindings:Cargo.toml",
     ],
 )
 use_repo(crate, "vel_crates")

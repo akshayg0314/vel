@@ -7,8 +7,9 @@
 //!
 //! This crate is the Rust mirror of the language-neutral C header
 //! `include/vel/plugin_abi.h`, which is the source of truth. Plugins may be written in any
-//! language that exports C symbols; the S-CORE module plugins are written in C++ because the
-//! S-CORE module APIs are C++. A plugin exports exactly three symbols:
+//! language that exports C symbols. `plugin_sdk.hpp` (C++) and the `vel-plugin-sdk` crate (Rust)
+//! implement this contract once so a plugin only supplies its own source access. A plugin
+//! exports exactly three symbols:
 //!
 //! ```text
 //! int32_t vel_plugin_abi_version(void);
@@ -43,6 +44,12 @@ pub const ERR_SCHEMA_VIOLATION: u16 = 1005;
 pub const ERR_NORMALIZATION: u16 = 1006;
 pub const ERR_RESOURCE_EXHAUSTION: u16 = 1007;
 pub const ERR_INTERNAL: u16 = 1999;
+
+/// `begin_cycle` result: the plugin failed (for example a panic or exception) and logged the
+/// detail through the host logger. The host reports it as an internal error instead of treating
+/// it as "nothing pending". It is a new value of the existing `int32_t` result, so the table
+/// layout and `ABI_VERSION` are unchanged; a host that does not know it reads it as "not 1".
+pub const BEGIN_CYCLE_FAILED: i32 = -1;
 
 /// One `plugin.settings` entry (NUL-terminated UTF-8 strings owned by the host).
 #[repr(C)]
@@ -106,7 +113,8 @@ pub struct VelBindingProviderV1 {
     /// Called by the host at most once per `start` (also after a failed `start`), never on a
     /// provider that was not started. `destroy` does not call it, so it need not be idempotent.
     pub stop: unsafe extern "C" fn(ctx: *mut c_void),
-    /// Latch the oldest pending snapshot. Returns 1 if one was latched, 0 if none is pending.
+    /// Latch the oldest pending snapshot. Returns 1 if one was latched, 0 if none is pending,
+    /// [`BEGIN_CYCLE_FAILED`] (-1) if the plugin failed.
     pub begin_cycle: unsafe extern "C" fn(ctx: *mut c_void) -> i32,
     pub has_pending: unsafe extern "C" fn(ctx: *mut c_void) -> i32,
     /// Events dropped (input queue full) since the previous call; resets the counter.
