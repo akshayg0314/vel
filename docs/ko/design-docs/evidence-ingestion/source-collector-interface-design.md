@@ -105,6 +105,7 @@ spec:
   - 함수는 어느 스레드에서나 호출될 수 있으며 경계를 넘어 예외를 던지거나 언와인드해서는 안 됩니다.
   - `start`는 `0` 또는 `VEL_ERR_*` 코드(번호는 Section 5.1과 동일)를 반환하고 메시지를 호출자가 제공한 버퍼에 기록합니다.
   - `subscribe`는 이벤트 기반 소스이면 `1`, 풀 전용 소스이면 `0`을 반환합니다.
+  - `begin_cycle`은 `1`(스냅샷 래치됨), `0`(대기 중인 항목 없음) 또는 `-1`(`VEL_BEGIN_CYCLE_FAILED`, 플러그인이 실패했고 호스트 로거로 상세를 기록함)을 반환합니다. 호스트는 `-1`을 내부 오류로 보고하므로, 컬렉터는 실패를 빈 큐로 취급하지 않고 ERROR로 전환합니다. 이는 기존 `int32_t` 결과의 새 값이며 테이블 레이아웃과 `VEL_PLUGIN_ABI_VERSION`은 변경되지 않습니다. `begin_cycle`이 오류 결과를 가진 유일한 호출이므로, 다른 호출(예: `read_field`)에서 실패한 플러그인은 다음 `begin_cycle`로 이를 보고합니다.
   - 호스트 로그 콜백과 설정 문자열의 수명은 헤더에 정의되어 있습니다.
 
   `include/vel/plugin_abi.h`가 기준 원본이고 `vel-plugin-abi`는 그 Rust 미러입니다. 구조체 크기는 양쪽에서 단언하며, 레이아웃이나 의미가 바뀌면 `VEL_PLUGIN_ABI_VERSION`을 올립니다. C++ 플러그인은 헤더 전용 `plugin_sdk.hpp`(`FieldBindingProvider`, `VEL_DEFINE_PLUGIN(factory)`)를 사용하며, 이는 세 개의 내보내기 심볼을 정의하고 예외를 오류 반환으로 바꿉니다.

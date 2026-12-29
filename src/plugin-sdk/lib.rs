@@ -37,11 +37,13 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use vel_plugin_abi as abi;
 pub use vel_plugin_abi::{
-    ABI_VERSION, ERR_AUTHENTICATION, ERR_CONFIGURATION, ERR_INTERNAL, ERR_NORMALIZATION,
-    ERR_RESOURCE_EXHAUSTION, ERR_SCHEMA_VIOLATION, ERR_SOURCE_UNAVAILABLE, ERR_TIMEOUT,
+    ABI_VERSION, BEGIN_CYCLE_FAILED, ERR_AUTHENTICATION, ERR_CONFIGURATION, ERR_INTERNAL,
+    ERR_NORMALIZATION, ERR_RESOURCE_EXHAUSTION, ERR_SCHEMA_VIOLATION, ERR_SOURCE_UNAVAILABLE,
+    ERR_TIMEOUT,
 };
 
 use vel_plugin_abi::{
@@ -202,7 +204,9 @@ pub trait FieldBindingProvider: Send + Sync {
     /// Names of the fields this provider can supply.
     fn field_names(&self) -> Vec<String>;
 
-    /// Raw native value from the latched snapshot; `None` if absent.
+    /// Raw native value from the latched snapshot; `None` if absent. A value with an embedded
+    /// NUL cannot cross the C ABI unchanged, so the SDK logs `value_contains_nul` and reports
+    /// the field as absent instead of cutting the value short.
     fn read_field(&self, name: &str) -> Option<String>;
 
     /// Register the push callback (`None` removes it). Return `true` if the event-driven path
@@ -220,13 +224,19 @@ pub trait FieldBindingProvider: Send + Sync {
     /// The host calls it at most once per `start`, never after `destroy`; destroying the
     /// provider does not call it, and it need not be idempotent.
     ///
+    /// It must not panic: the host unloads the library right after it returns, so a panic
+    /// could leave plugin threads running unmapped code. The SDK treats a panic here as fatal
+    /// and aborts the process after logging it.
+    ///
     /// `stop` also runs as cleanup after a failed `start`, and the host then retries `start`
     /// on the same provider. It must therefore keep what the host set up once (the handler
     /// registered by `subscribe` is released only by `subscribe(None)`) and may discard only
     /// what the ended run produced.
     fn stop(&self);
 
-    /// Latch the oldest pending snapshot. `false` if nothing is pending.
+    /// Latch the oldest pending snapshot. `false` if nothing is pending. A panic in any call is
+    /// logged as `plugin_panic` and reported to the host by the next `begin_cycle` as a failure
+    /// (`BEGIN_CYCLE_FAILED`), so it is not mistaken for "nothing pending".
     fn begin_cycle(&self) -> bool;
 
     fn has_pending(&self) -> bool;
@@ -238,11 +248,19 @@ pub trait FieldBindingProvider: Send + Sync {
     fn received_events(&self) -> u64;
 }
 
-/// Copy `text` into a plugin-allocated C string. Text after an embedded NUL is cut off, the
-/// same as any C string.
+/// Copy diagnostic text (log lines, error messages) into a C string. Text after an embedded
+/// NUL is cut off, which is acceptable for a message. Field values never use this: they go
+/// through [`checked_c_string`], which rejects a NUL instead of changing the value.
 fn to_c_string(text: &str) -> CString {
     let end = text.find('\0').unwrap_or(text.len());
     CString::new(&text.as_bytes()[..end]).unwrap_or_default()
+}
+
+/// Copy a provider value or name into a plugin-allocated C string, or `None` if it contains an
+/// embedded NUL. A C string cannot carry the NUL, and cutting the text there would turn
+/// `RUN\0FAIL` into the valid-looking `RUN`.
+fn checked_c_string(text: &str) -> Option<CString> {
+    CString::new(text).ok()
 }
 
 fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
@@ -262,21 +280,52 @@ pub mod detail {
 
     struct Holder {
         provider: Box<dyn FieldBindingProvider>,
+        log: Logger,
+        /// Set when a call panicked. The next `begin_cycle` reports it to the host as a failure
+        /// (`BEGIN_CYCLE_FAILED`), because only `begin_cycle` can carry an error over the ABI.
+        faulted: AtomicBool,
     }
 
-    /// Run `f`; a panic becomes `fallback` so nothing unwinds across the C boundary.
-    fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
-        catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+    /// Run `f`; a panic is logged through the host logger (event `plugin_panic`), remembered in
+    /// `faulted` and becomes `fallback`, so nothing unwinds across the C boundary. Calls other
+    /// than `begin_cycle` have no error result, so the failure reaches the host with the next
+    /// `begin_cycle`.
+    fn guard<T>(h: &Holder, what: &str, fallback: T, f: impl FnOnce() -> T) -> T {
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(value) => value,
+            Err(payload) => {
+                h.faulted.store(true, Ordering::Release);
+                h.log.error(
+                    "plugin_panic",
+                    &format!("panic in {what}(): {}", panic_text(payload.as_ref())),
+                );
+                fallback
+            }
+        }
+    }
+
+    /// Allocate a returned name or value, or report it and return NULL when it holds a NUL.
+    /// NULL reads as an absent field, which the collector never maps to a valid state.
+    fn alloc_checked(log: &Logger, what: impl FnOnce() -> String, text: &str) -> *mut c_char {
+        match checked_c_string(text) {
+            Some(text) => text.into_raw(),
+            None => {
+                log.error(
+                    "value_contains_nul",
+                    &format!(
+                        "{} contains an embedded NUL byte and is reported as absent",
+                        what()
+                    ),
+                );
+                std::ptr::null_mut()
+            }
+        }
     }
 
     /// # Safety
     /// `ctx` must be the `ctx` of a table built by [`make_table`] that is not destroyed yet.
     unsafe fn holder<'a>(ctx: *mut c_void) -> &'a Holder {
         &*(ctx as *const Holder)
-    }
-
-    fn alloc_string(text: &str) -> *mut c_char {
-        to_c_string(text).into_raw()
     }
 
     pub fn abi_version() -> i32 {
@@ -296,7 +345,7 @@ pub mod detail {
             || -> Result<*mut VelBindingProviderV1, String> {
                 let settings = read_settings(raw)?;
                 let provider = factory(&settings)?;
-                Ok(make_table(provider))
+                Ok(make_table(provider, settings.log))
             },
         ));
         match outcome {
@@ -366,8 +415,16 @@ pub mod detail {
         }));
     }
 
-    fn make_table(provider: Box<dyn FieldBindingProvider>) -> *mut VelBindingProviderV1 {
-        let ctx = Box::into_raw(Box::new(Holder { provider })).cast::<c_void>();
+    fn make_table(
+        provider: Box<dyn FieldBindingProvider>,
+        log: Logger,
+    ) -> *mut VelBindingProviderV1 {
+        let ctx = Box::into_raw(Box::new(Holder {
+            provider,
+            log,
+            faulted: AtomicBool::new(false),
+        }))
+        .cast::<c_void>();
         Box::into_raw(Box::new(VelBindingProviderV1 {
             abi_version: ABI_VERSION,
             ctx,
@@ -386,26 +443,31 @@ pub mod detail {
     }
 
     unsafe extern "C" fn field_count(ctx: *mut c_void) -> usize {
-        guard(0, || holder(ctx).provider.field_names().len())
+        let h = holder(ctx);
+        guard(h, "field_count", 0, || h.provider.field_names().len())
     }
 
     unsafe extern "C" fn field_name(ctx: *mut c_void, index: usize) -> *mut c_char {
-        guard(std::ptr::null_mut(), || {
-            match holder(ctx).provider.field_names().get(index) {
-                Some(name) => alloc_string(name),
+        let h = holder(ctx);
+        guard(h, "field_name", std::ptr::null_mut(), || {
+            match h.provider.field_names().get(index) {
+                Some(name) => alloc_checked(&h.log, || format!("field name #{index}"), name),
                 None => std::ptr::null_mut(),
             }
         })
     }
 
     unsafe extern "C" fn read_field(ctx: *mut c_void, name: *const c_char) -> *mut c_char {
-        guard(std::ptr::null_mut(), || {
+        let h = holder(ctx);
+        guard(h, "read_field", std::ptr::null_mut(), || {
             if name.is_null() {
                 return std::ptr::null_mut();
             }
             let name = CStr::from_ptr(name).to_string_lossy();
-            match holder(ctx).provider.read_field(&name) {
-                Some(value) => alloc_string(&value),
+            match h.provider.read_field(&name) {
+                Some(value) => {
+                    alloc_checked(&h.log, || format!("the value of field '{name}'"), &value)
+                }
                 None => std::ptr::null_mut(),
             }
         })
@@ -416,8 +478,9 @@ pub mod detail {
         cb: Option<UpdateCallback>,
         user: *mut c_void,
     ) -> i32 {
-        guard(0, || {
-            let provider = &holder(ctx).provider;
+        let h = holder(ctx);
+        guard(h, "subscribe", 0, || {
+            let provider = &h.provider;
             match cb {
                 None => {
                     provider.subscribe(None);
@@ -456,24 +519,59 @@ pub mod detail {
         }
     }
 
+    /// A panic in `stop` is fatal. `stop` returns nothing, so the host would go on to destroy the
+    /// provider and unload the library while worker threads of the plugin may still be running
+    /// plugin code or calling host callbacks, which would execute unmapped code. The process
+    /// is aborted after the failure is logged instead.
     unsafe extern "C" fn stop(ctx: *mut c_void) {
-        guard((), || holder(ctx).provider.stop());
+        let h = holder(ctx);
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| h.provider.stop())) {
+            h.log.error(
+                "plugin_stop_panicked",
+                &format!(
+                    "panic in stop(): {}; the plugin may still have running threads, so the \
+                     process is aborted instead of unloading the library",
+                    panic_text(payload.as_ref())
+                ),
+            );
+            std::process::abort();
+        }
     }
 
+    /// `begin_cycle` is the one call that can report a failure: it returns `BEGIN_CYCLE_FAILED`
+    /// when it panicked, or when an earlier call (for example `read_field`) panicked since the
+    /// last `begin_cycle`. The host turns that into an internal error and moves the collector
+    /// to ERROR instead of treating it as "nothing pending".
     unsafe extern "C" fn begin_cycle(ctx: *mut c_void) -> i32 {
-        guard(0, || i32::from(holder(ctx).provider.begin_cycle()))
+        let h = holder(ctx);
+        if h.faulted.swap(false, Ordering::AcqRel) {
+            return BEGIN_CYCLE_FAILED;
+        }
+        let result = guard(h, "begin_cycle", BEGIN_CYCLE_FAILED, || {
+            i32::from(h.provider.begin_cycle())
+        });
+        if result == BEGIN_CYCLE_FAILED {
+            // Reported right now; do not report the same panic again on the next call.
+            h.faulted.store(false, Ordering::Release);
+        }
+        result
     }
 
     unsafe extern "C" fn has_pending(ctx: *mut c_void) -> i32 {
-        guard(0, || i32::from(holder(ctx).provider.has_pending()))
+        let h = holder(ctx);
+        guard(h, "has_pending", 0, || i32::from(h.provider.has_pending()))
     }
 
     unsafe extern "C" fn take_dropped_events(ctx: *mut c_void) -> u64 {
-        guard(0, || holder(ctx).provider.take_dropped_events())
+        let h = holder(ctx);
+        guard(h, "take_dropped_events", 0, || {
+            h.provider.take_dropped_events()
+        })
     }
 
     unsafe extern "C" fn received_events(ctx: *mut c_void) -> u64 {
-        guard(0, || holder(ctx).provider.received_events())
+        let h = holder(ctx);
+        guard(h, "received_events", 0, || h.provider.received_events())
     }
 
     unsafe extern "C" fn free_string(s: *mut c_char) {

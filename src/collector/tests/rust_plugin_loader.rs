@@ -7,8 +7,9 @@
 //! the VEL core expects.
 //!
 //! The shared library is taken from `VEL_EXAMPLE_PLUGIN` (set by the Bazel target) or, under
-//! Cargo, from the target directory the test binary lives in (`cargo test --workspace` builds
-//! it together with this test).
+//! Cargo, from `cargo build --package vel-example-field-bindings`, which the test runs itself
+//! and which reports the artifact path. That works from a clean workspace and does not depend
+//! on where Cargo puts the test binary.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -23,23 +24,51 @@ use vel_collector::provider::StateFieldBindingProvider;
 
 const LIBRARY: &str = "libvel_example_field_bindings.so";
 
+/// Ask Cargo to build the reference plugin and return the `cdylib` it reports. Cargo is the
+/// only reliable source for the path: where the test binary lives relative to the artifact
+/// depends on the Cargo version and on `target-dir`/`build-dir` settings, and `cargo test`
+/// alone does not build a `cdylib` dependency. Building here also works from a clean workspace
+/// and is a no-op when the library is up to date.
+fn build_with_cargo() -> PathBuf {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args([
+            "build",
+            "--package",
+            "vel-example-field-bindings",
+            "--message-format=json-render-diagnostics",
+        ])
+        .current_dir(option_env!("CARGO_MANIFEST_DIR").unwrap_or("."))
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("run cargo to build the reference plugin");
+    assert!(
+        output.status.success(),
+        "`cargo build --package vel-example-field-bindings` failed; set VEL_EXAMPLE_PLUGIN to a \
+         prebuilt library to skip the build"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .filter(|line| {
+            line.contains("\"reason\":\"compiler-artifact\"")
+                && line.contains("\"name\":\"vel_example_field_bindings\"")
+        })
+        .filter_map(|line| {
+            let list = line.split_once("\"filenames\":[")?.1.split_once(']')?.0;
+            list.split('"')
+                .find(|name| name.ends_with(".so") || name.ends_with(".dylib"))
+                .map(PathBuf::from)
+        })
+        .next_back()
+        .expect("cargo did not report a shared library for vel-example-field-bindings")
+}
+
 fn plugin_path() -> PathBuf {
     if let Ok(path) = std::env::var("VEL_EXAMPLE_PLUGIN") {
         return PathBuf::from(path);
     }
-    let exe = std::env::current_exe().expect("test binary path");
-    // target/<profile>/deps/<test binary>  ->  target/<profile>/<library>
-    let profile_dir = exe
-        .parent()
-        .and_then(|deps| deps.parent())
-        .expect("target profile directory");
-    let path = profile_dir.join(LIBRARY);
-    assert!(
-        path.exists(),
-        "{} not found; run `cargo build --workspace` first",
-        path.display()
-    );
-    path
+    build_with_cargo()
 }
 
 /// A loader whose plugin directory holds a private copy of the library. Bazel exposes runfiles

@@ -88,10 +88,16 @@ impl FieldBindingProvider for TestProvider {
     }
 
     fn stop(&self) {
+        if self.mode == "panic-stop" {
+            panic!("stop exploded");
+        }
         self.probe.stopped.fetch_add(1, Ordering::SeqCst);
     }
 
     fn begin_cycle(&self) -> bool {
+        if self.mode == "panic-cycle" {
+            panic!("begin_cycle exploded");
+        }
         true
     }
 
@@ -203,6 +209,22 @@ impl Plugin {
         Self { table }
     }
 
+    /// Like `create`, with the host log callback writing into `lines` (which must outlive the
+    /// plugin).
+    fn create_logged(pairs: &[(&str, &str)], lines: &LogLines) -> Self {
+        let host = host_settings(
+            pairs,
+            Some(capture_log),
+            lines as *const LogLines as *mut c_void,
+        );
+        let mut error = vec![0 as c_char; 512];
+        let table = unsafe {
+            vel_plugin_create_binding_provider(&host.raw, error.as_mut_ptr(), error.len())
+        };
+        assert!(!table.is_null(), "create failed: {}", c_text(&error));
+        Self { table }
+    }
+
     fn table(&self) -> &VelBindingProviderV1 {
         unsafe { &*self.table }
     }
@@ -272,9 +294,22 @@ fn table_reports_abi_version_and_serves_fields() {
 }
 
 #[test]
-fn value_with_an_embedded_nul_is_cut_off_like_a_c_string() {
-    let plugin = Plugin::create(&[]);
-    assert_eq!(plugin.read("beta").as_deref(), Some("two"));
+fn value_with_an_embedded_nul_is_rejected_and_reported_not_truncated() {
+    let lines: LogLines = Mutex::new(Vec::new());
+    let plugin = Plugin::create_logged(&[], &lines);
+
+    // `two\0hidden` must not reach the collector as the valid-looking `two`.
+    assert_eq!(plugin.read("beta"), None);
+    assert_eq!(plugin.read("alpha").as_deref(), Some("one"));
+
+    let lines = lines.lock().unwrap();
+    let rejected: Vec<_> = lines
+        .iter()
+        .filter(|(_, event, _)| event == "value_contains_nul")
+        .collect();
+    assert_eq!(rejected.len(), 1, "{lines:?}");
+    assert_eq!(rejected[0].0, abi::LOG_ERROR);
+    assert!(rejected[0].2.contains("'beta'"), "{}", rejected[0].2);
 }
 
 #[test]
@@ -401,6 +436,93 @@ fn panics_in_field_access_do_not_cross_the_boundary() {
     let naming = Plugin::create(&[("mode", "panic-names")]);
     assert_eq!(naming.field_count(), 0);
     assert!(naming.names().is_empty());
+}
+
+#[test]
+fn a_panic_is_reported_through_the_host_logger() {
+    let lines: LogLines = Mutex::new(Vec::new());
+    let reading = Plugin::create_logged(&[("mode", "panic-read")], &lines);
+    assert_eq!(reading.read("alpha"), None);
+    let cycling = Plugin::create_logged(&[("mode", "panic-cycle")], &lines);
+    let t = cycling.table();
+    assert_eq!(unsafe { (t.begin_cycle)(t.ctx) }, abi::BEGIN_CYCLE_FAILED);
+
+    let lines = lines.lock().unwrap();
+    let panics: Vec<_> = lines
+        .iter()
+        .filter(|(level, event, _)| *level == abi::LOG_ERROR && event == "plugin_panic")
+        .map(|(_, _, message)| message.as_str())
+        .collect();
+    assert_eq!(
+        panics,
+        [
+            "panic in read_field(): read_field exploded",
+            "panic in begin_cycle(): begin_cycle exploded"
+        ]
+    );
+}
+
+#[test]
+fn a_panic_in_begin_cycle_is_a_failure_not_an_empty_queue() {
+    let plugin = Plugin::create(&[("mode", "panic-cycle")]);
+    let t = plugin.table();
+    assert_eq!(unsafe { (t.begin_cycle)(t.ctx) }, abi::BEGIN_CYCLE_FAILED);
+    // It is reported once per panic, and every further panic is reported again.
+    assert_eq!(unsafe { (t.begin_cycle)(t.ctx) }, abi::BEGIN_CYCLE_FAILED);
+}
+
+#[test]
+fn a_panic_in_read_field_is_reported_by_the_next_begin_cycle() {
+    let plugin = Plugin::create(&[("mode", "panic-read")]);
+    let t = plugin.table();
+    assert_eq!(
+        unsafe { (t.begin_cycle)(t.ctx) },
+        1,
+        "healthy before the panic"
+    );
+
+    assert_eq!(plugin.read("alpha"), None);
+    assert_eq!(unsafe { (t.begin_cycle)(t.ctx) }, abi::BEGIN_CYCLE_FAILED);
+    assert_eq!(
+        unsafe { (t.begin_cycle)(t.ctx) },
+        1,
+        "one panic is reported once"
+    );
+}
+
+/// Set in the child process that provokes the fatal `stop` panic.
+const STOP_PANIC_CHILD: &str = "VEL_SDK_TEST_STOP_PANIC_CHILD";
+
+#[test]
+fn a_panic_in_stop_aborts_instead_of_letting_the_host_unload() {
+    if std::env::var_os(STOP_PANIC_CHILD).is_some() {
+        let plugin = Plugin::create(&[("mode", "panic-stop")]);
+        let t = plugin.table();
+        unsafe { (t.stop)(t.ctx) };
+        // Only reached if the SDK swallowed the panic, which is the bug under test.
+        std::process::exit(0);
+    }
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::a_panic_in_stop_aborts_instead_of_letting_the_host_unload",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(STOP_PANIC_CHILD, "1")
+        .output()
+        .unwrap();
+
+    assert!(
+        !output.status.success(),
+        "the process survived a stop panic"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(output.status.signal(), Some(6), "expected SIGABRT");
+    }
 }
 
 #[test]

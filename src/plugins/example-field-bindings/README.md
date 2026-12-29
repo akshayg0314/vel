@@ -48,10 +48,12 @@ vel.input_queue_depth=64
 Run the workspace from the repository root:
 
 ```bash
-cargo build --workspace
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+The collector test `rust_plugin_loader` runs `cargo build --package vel-example-field-bindings` itself,
+so no separate build step is needed. Set `VEL_EXAMPLE_PLUGIN` to a prebuilt library to skip that build.
 
 The package-specific test command is:
 

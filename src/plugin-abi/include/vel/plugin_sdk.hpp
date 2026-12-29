@@ -118,6 +118,8 @@ class FieldBindingProvider
     /// Release what Start() acquired. The host calls it at most once per Start() and never after
     /// destroy; destroying the provider does not call it. It need not be idempotent.
     virtual void Stop() = 0;
+    /// Latch the oldest pending snapshot; false if nothing is pending. An exception thrown here
+    /// is reported to the host as a failure (VEL_BEGIN_CYCLE_FAILED), not as "nothing pending".
     virtual bool BeginCycle() = 0;
     virtual bool HasPending() const = 0;
     virtual std::uint64_t TakeDroppedEvents() = 0;
@@ -221,7 +223,8 @@ inline VelBindingProviderV1* MakeTable(std::unique_ptr<FieldBindingProvider> pro
     };
     table->stop = [](void* ctx) { Guard<int>(0, [&] { H(ctx).provider->Stop(); return 0; }); };
     table->begin_cycle = [](void* ctx) -> std::int32_t {
-        return Guard<std::int32_t>(0, [&] { return H(ctx).provider->BeginCycle() ? 1 : 0; });
+        // An exception is reported as a failure, not as "nothing pending".
+        return Guard<std::int32_t>(VEL_BEGIN_CYCLE_FAILED, [&] { return H(ctx).provider->BeginCycle() ? 1 : 0; });
     };
     table->has_pending = [](void* ctx) -> std::int32_t {
         return Guard<std::int32_t>(0, [&] { return H(ctx).provider->HasPending() ? 1 : 0; });

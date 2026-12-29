@@ -53,7 +53,10 @@ S-CORE module --module API--> lib<module>-field-bindings.so --C ABI--> vel_colle
   schema's `conversion` block.
 - **Writing a plugin in Rust:** implement `vel_plugin_sdk::FieldBindingProvider`, write one factory
   `fn(&Settings) -> Result<Box<dyn FieldBindingProvider>, String>`, add `vel_define_plugin!(make)` and build the crate
-  with `crate-type = ["cdylib"]`. The SDK exports the C symbols and stops panics at the boundary.
+  with `crate-type = ["cdylib"]`. The SDK exports the C symbols and stops panics at the boundary: a panic in a
+  call is logged to the host as `plugin_panic`, a value or name with an embedded NUL is logged as
+  `value_contains_nul` and reported as an absent field instead of being truncated, and a panic in `stop` aborts the
+  process because the host unloads the library right after it.
   `src/plugins/example-field-bindings` is a complete example (pull and push); the collector test
   `rust_plugin_loader` loads it through `PluginLoader`.
 - **One `mw::com` runtime per process:** a plugin contains its own copy, so run each `mw::com` plugin in its own
@@ -66,7 +69,7 @@ S-CORE module --module API--> lib<module>-field-bindings.so --C ABI--> vel_colle
 ```
 bazel build //src/common/... //src/plugin-abi/... //src/plugin-sdk/... //src/collector/...
 bazel test //src/...
-cargo build --workspace && cargo test --workspace     # local development
+cargo test --workspace                                # local development; `rust_plugin_loader` builds the example plugin itself
 ```
 
 The core is independent of every S-CORE module. Only plugin targets depend on the S-CORE modules declared in
