@@ -37,7 +37,7 @@
 | `collector_id` | `string` | 예 | 수집기 인스턴스의 고유 식별자 (수집기 YAML의 `collector_id`와 일치). |
 | `source_ref` | `string` | 예 | 수집 대상 소스에 대한 참조 (예: `score.lifecycle`, `vendor-a.npu`, `hardware.sensor-0`). |
 | `collection_trigger` | `enum` | 예 | 다음 중 하나: `periodic`, `event`, `on_demand`. |
-| `collection_window` | `object` | 아니오 | 경계가 있는 수집을 위한 선택적 시간 창(`start`, `end`, `basis`). 두 경계는 wall-clock 시간이며 경계값을 포함합니다. `basis: collection`(기본값)은 각 레코드의 수집 시간(VEL이 레코드를 가져온 시점)을 제한하며 모든 소스에서 동작합니다. `basis: observation`은 이벤트가 발생한 시간(소스의 `timestamp_ns`를 수집기의 `observationClock`으로 wall-clock 시간으로 변환한 값, Section 6)을 제한하며, 수집기가 `observationClock`을 선언하지 않았으면 `CONFIGURATION_ERROR`로 거부됩니다. 창 밖의 레코드는 폐기됩니다(이후 수집 주기로 보관되지 않음). [소스 식별 및 타임스탬프](../configuration-contracts/input-interface-contract/source-identity-and-timestamp.md) Section 3.2를 참조하십시오. |
+| `collection_window` | `object` | 아니오 | 경계가 있는 수집을 위한 선택적 시간 창(`start`, `end`, `basis`). 두 경계는 wall-clock 시간이며 경계값을 포함합니다. `basis: collection`(기본값)은 각 레코드의 수집 시간(VEL이 레코드를 가져온 시점)을 제한하며 모든 소스에서 동작합니다. `basis: observation`은 관측 시간, 즉 소스 또는 바인딩이 `timestamp_ns`로 제공하는 타임스탬프(수집기의 `observationClock`으로 wall-clock 시간으로 변환한 값, Section 6)를 제한합니다. 이 값이 무엇을 뜻하는지(이벤트 발생 시간, 콜백 처리 시간, 상태 조회 시간)는 소스가 정의하며, 변환은 이를 바꾸지도 정확도를 높이지도 않습니다. 수집기가 `observationClock`을 선언하지 않았으면 `CONFIGURATION_ERROR`로 거부됩니다. 창 밖의 레코드는 폐기됩니다(이후 수집 주기로 보관되지 않음). [소스 식별 및 타임스탬프](../configuration-contracts/input-interface-contract/source-identity-and-timestamp.md) Section 3.2를 참조하십시오. |
 | `parameters` | `object` | 아니오 | 소스별 수집 매개변수 (예: 필터 기준). |
 
 ### 3.3 출력 계약
@@ -291,7 +291,7 @@ spec:
     # epochOffsetNs: <int64>           # monotonic 전용, relation 대신 사용: 소스 클록이 0이었던 시점의 epoch ns (고정 값)
 ```
 
-`observationClock`은 소스의 `timestamp_ns`가 어떤 클록의 값이며 wall-clock 시간과 어떤 관계인지를 선언합니다. 관측 시간 기준으로 수집을 제한할 때(`basis: observation`인 `collection_window`, Section 3.2)만 사용되며, 이 항목이 없는 수집기도 정상적으로 수집하고 수집 시간 기준 창을 지원합니다. `domain` 값은 두 항목이 같은 `timestamp_ns`를 설명하므로 해당 소스의 Normalization Mapping이 선언한 `clockDomain`과 같아야 합니다. 수집기는 매핑을 읽지 않으며, Evidence Runtime은 둘을 등록할 때 비교해야 합니다(SHOULD, 타임스탬프 계약의 Section 4.3 참조). `monotonic` 클록은 그 자체로 wall-clock 시간과 관계가 없으므로 관계를 명시해야 합니다. `relation: host`(소스가 수집기가 실행되는 호스트의 `CLOCK_MONOTONIC`을 읽음) 또는 명시적 `epochOffsetNs` 중 하나를 사용하며, `epochOffsetNs`는 소스의 클록이 영점을 유지하는 동안에만 올바른 고정 값입니다. 이를 비워 둔 구성은 로드 시점에 거부됩니다. 수집기는 `timestamp_ns`를 수정하지 않으며, 변환 결과는 창 비교에만 사용됩니다.
+`observationClock`은 소스의 `timestamp_ns`가 어떤 클록의 값이며 wall-clock 시간과 어떤 관계인지를 선언합니다. 관측 시간 기준으로 수집을 제한할 때(`basis: observation`인 `collection_window`, Section 3.2)만 사용되며, 이 항목이 없는 수집기도 정상적으로 수집하고 수집 시간 기준 창을 지원합니다. `domain` 값은 두 항목이 같은 `timestamp_ns`를 설명하므로 해당 소스의 Normalization Mapping이 선언한 `clockDomain`과 같아야 합니다. 수집기는 매핑을 읽지 않으며, Evidence Runtime은 둘을 등록할 때 비교해야 합니다(SHOULD, 타임스탬프 계약의 Section 4.3 참조). `monotonic` 클록은 그 자체로 wall-clock 시간과 관계가 없으므로 관계를 명시해야 합니다. `relation: host`(소스가 수집기가 실행되는 호스트의 `CLOCK_MONOTONIC`을 읽음) 또는 명시적 `epochOffsetNs` 중 하나를 사용하며, `epochOffsetNs`는 소스의 클록이 영점을 유지하는 동안에만 올바른 고정 값입니다. 이를 비워 둔 구성은 로드 시점에 거부됩니다. 수집기는 `timestamp_ns`를 수정하지 않으며, 변환 결과는 창 비교에만 사용됩니다. `observationClock`은 비교 방법을 선언할 뿐, 클록이 동기화되어 있다는 것이나 관계가 계속 정확하다는 것을 보장하지 않으며, 수집기는 wall-clock 조정, 호스트 일시 중단, 오래된 `epochOffsetNs`, 도메인 불일치를 감지하지 않습니다. 타임스탬프 계약의 Section 4.3이 이 의도된 보장 범위를 설명합니다.
 
 ## 7. 소스 카테고리 설계 문서와의 관계
 
