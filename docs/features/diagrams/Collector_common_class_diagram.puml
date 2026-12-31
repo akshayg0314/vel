@@ -20,6 +20,7 @@ package "Common Collector Hierarchy (every source category)" as CollectorHierarc
     +source_ref : string
     +collection_trigger : CollectionTrigger
     +collection_window : object
+    +observation_clock : object
     +parameters : object
     +collect() : Result<vector<RawStateRecord>, CollectorError>
     +get_metadata() : collection_metadata
